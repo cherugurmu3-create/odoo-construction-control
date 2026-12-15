@@ -37,7 +37,7 @@
                 <notebook invisible="not is_construction_material">
                     <page string="Store Receipt &amp; Balance Control" name="store_receipt_balance_control">
                         <group>
-                            <group string="CHECK &amp; TAX BREAKDOWN">
+                            <group string="Check &amp; Tax Breakdown">
                                 <field name="amount" string="Gross Check Amount"/>
                                 <field name="vat_rate"/>
                                 <field name="wht_rate"/>
@@ -45,19 +45,21 @@
                                 <field name="withholding_amount"/>
                                 <field name="net_material_advance"/>
                             </group>
-                            <group string="STORE STOCK &amp; ADVANCE BALANCE">
+                            <group string="Store Stock &amp; Advance Balance">
                                 <field name="total_received_value"/>
                                 <field name="total_issued_value"/>
-                                <field name="remaining_store_balance_value"/>
-                                <field name="unspent_advance_value"/>
+                                <field name="remaining_store_value"/>
+                                <field name="unspent_check_balance"/>
                             </group>
                         </group>
-                        <field name="issue_picking_ids" readonly="1">
+                        <field name="receipt_ids" readonly="1">
                             <list>
-                                <field name="name" string="Reference"/>
-                                <field name="scheduled_date" string="Scheduled Date"/>
-                                <field name="total_picking_value" string="Total Picking Value"/>
-                                <field name="state" string="Status"/>
+                                <field name="name"/>
+                                <field name="scheduled_date"/>
+                                <field name="total_picking_value"/>
+                                <field name="issued_value"/>
+                                <field name="remaining_balance_value"/>
+                                <field name="state"/>
                             </list>
                         </field>
                     </page>
@@ -79,6 +81,8 @@
                         <field name="source_receipt_id"/>
                         <field name="construction_project_id"/>
                         <field name="total_picking_value"/>
+                        <field name="issued_value"/>
+                        <field name="remaining_balance_value"/>
                     </group>
                 </group>
             </xpath>
