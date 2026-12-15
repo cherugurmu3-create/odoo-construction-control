@@ -83,10 +83,15 @@ class AccountPayment(models.Model):
         currency_field="currency_id",
     )
 
-    receipt_picking_ids = fields.One2many(
+    receipt_ids = fields.One2many(
         "stock.picking",
         "source_payment_id",
         string="Store Receipts",
+    )
+    receipt_picking_ids = fields.One2many(
+        "stock.picking",
+        "source_payment_id",
+        string="Related Store Receipts",
     )
     issue_picking_ids = fields.One2many(
         "stock.picking",
@@ -171,9 +176,11 @@ class AccountPayment(models.Model):
         "vat_amount",
         "withholding_amount",
         "is_construction_material",
-        "receipt_picking_ids.state",
-        "receipt_picking_ids.picking_type_code",
-        "receipt_picking_ids.total_picking_value",
+        "receipt_ids.state",
+        "receipt_ids.picking_type_code",
+        "receipt_ids.total_picking_value",
+        "receipt_ids.issued_value",
+        "receipt_ids.remaining_balance_value",
     )
     def _compute_store_balances(self):
         for payment in self:
@@ -186,16 +193,11 @@ class AccountPayment(models.Model):
                 else gross
             )
 
-            done_receipts = payment.receipt_picking_ids.filtered(
+            done_receipts = payment.receipt_ids.filtered(
                 lambda p: p.state == "done" and p.picking_type_code == "incoming"
             )
             received_val = sum(done_receipts.mapped("total_picking_value"))
-
-            issued_val = 0.0
-            for receipt in done_receipts:
-                done_issues = receipt.child_issue_ids.filtered(lambda p: p.state == "done")
-                issued_val += sum(done_issues.mapped("total_picking_value"))
-
+            issued_val = sum(done_receipts.mapped("issued_value"))
             remaining_store = max(received_val - issued_val, 0.0)
             unspent_advance = max(net_advance - received_val, 0.0)
 
@@ -237,6 +239,18 @@ class StockPicking(models.Model):
         store=True,
         currency_field="currency_id",
     )
+    issued_value = fields.Monetary(
+        string="Issued Value",
+        compute="_compute_issue_balance",
+        store=True,
+        currency_field="currency_id",
+    )
+    remaining_balance_value = fields.Monetary(
+        string="Remaining Balance Value",
+        compute="_compute_issue_balance",
+        store=True,
+        currency_field="currency_id",
+    )
     currency_id = fields.Many2one(
         "res.currency",
         string="Currency",
@@ -274,6 +288,20 @@ class StockPicking(models.Model):
     def _compute_total_picking_value(self):
         for picking in self:
             picking.total_picking_value = sum(picking.move_ids.mapped("line_total_value"))
+
+    @api.depends(
+        "total_picking_value",
+        "child_issue_ids.state",
+        "child_issue_ids.total_picking_value",
+    )
+    def _compute_issue_balance(self):
+        for picking in self:
+            done_issues = picking.child_issue_ids.filtered(lambda p: p.state == "done")
+            issued = sum(done_issues.mapped("total_picking_value"))
+            picking.issued_value = issued
+            picking.remaining_balance_value = max(
+                (picking.total_picking_value or 0.0) - issued, 0.0
+            )
 
 
 class StockMove(models.Model):
