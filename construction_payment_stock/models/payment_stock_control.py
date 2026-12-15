@@ -66,21 +66,21 @@ class AccountPayment(models.Model):
     # Ethiopian Construction CoA defaults (can still be overridden manually if desired)
     vat_account_id = fields.Many2one(
         "account.account",
-        string="VAT Account",
+        string="VAT Account (Input VAT)",
         compute="_compute_default_accounts",
         store=True,
         readonly=False,
     )
     wht_account_id = fields.Many2one(
         "account.account",
-        string="Withholding Tax Account",
+        string="Withholding Tax Account (WHT Payable)",
         compute="_compute_default_accounts",
         store=True,
         readonly=False,
     )
     employee_advance_account_id = fields.Many2one(
         "account.account",
-        string="Employee Advance Account",
+        string="Advance / Receivable Account",
         compute="_compute_default_accounts",
         store=True,
         readonly=False,
@@ -91,6 +91,13 @@ class AccountPayment(models.Model):
         compute="_compute_default_accounts",
         store=True,
         readonly=False,
+    )
+
+    # Direct visibility into journal entry lines (Debit / Credit)
+    payment_move_line_ids = fields.One2many(
+        related="move_id.line_ids",
+        string="Payment Journal Lines",
+        readonly=True,
     )
 
     vat_rate = fields.Selection(
@@ -352,6 +359,13 @@ class AccountPayment(models.Model):
             )
 
     def _apply_construction_tax_journal_lines(self):
+        """
+        Standard double-entry split on payment posting:
+        - Bank credit line stays at Gross Check Amount (credit)
+        - VAT Account is Debited for VAT Amount (debit)
+        - Withholding Tax Payable is Credited for WHT Amount (credit)
+        - Advance / Receivable line is Debited so Total Debit == Total Credit
+        """
         for payment in self:
             if not payment.is_construction_material or not payment.move_id:
                 continue
@@ -364,28 +378,56 @@ class AccountPayment(models.Model):
                 continue
 
             move = payment.move_id
-            partner_lines = move.line_ids.filtered(
-                lambda l: l.account_id.account_type
-                in ("asset_receivable", "liability_payable")
+            # Find the non-liquidity / advance / partner line (normally debited)
+            bank_accounts = set(
+                payment.journal_id.outbound_payment_method_line_ids.mapped(
+                    "payment_account_id.id"
+                )
             )
-            if not partner_lines:
+            if payment.journal_id.default_account_id:
+                bank_accounts.add(payment.journal_id.default_account_id.id)
+
+            offset_lines = move.line_ids.filtered(
+                lambda l: l.account_id.id not in bank_accounts
+                and l.account_id.account_type != "asset_cash"
+            )
+            if not offset_lines:
                 continue
 
-            base_line = partner_lines[0]
-            if base_line.debit <= 0:
-                continue
-
+            base_line = offset_lines[0]
             vat_acc = payment.vat_account_id or base_line.account_id
             wht_acc = payment.wht_account_id or base_line.account_id
 
-            if vat + wht > base_line.debit:
+            existing_tax_lines = move.line_ids.filtered(
+                lambda l: l.id != base_line.id
+                and l.account_id.id in (vat_acc.id, wht_acc.id)
+                and "Check" in (l.name or "")
+            )
+            if existing_tax_lines:
+                continue
+
+            # Total credits = bank_credit + wht; Total debits must equal that:
+            # new_base_debit + vat == bank_credit + wht  =>  new_base_debit = bank_credit + wht - vat
+            bank_credit = round(
+                sum(
+                    move.line_ids.filtered(
+                        lambda l: l.id != base_line.id
+                    ).mapped("credit")
+                ),
+                2,
+            )
+            if bank_credit <= 0:
+                bank_credit = round(payment.amount or base_line.debit or 0.0, 2)
+
+            new_base_debit = round(bank_credit + wht - vat, 2)
+            if new_base_debit < 0:
                 raise UserError(
-                    "VAT and Withholding Tax exceed the payment debit amount."
+                    "VAT exceeds the check amount. Please check the VAT rate and amount."
                 )
 
-            new_advance_debit = round(base_line.debit - vat - wht, 2)
-            commands = [(1, base_line.id, {"debit": new_advance_debit, "credit": 0.0})]
+            commands = [(1, base_line.id, {"debit": new_base_debit, "credit": 0.0})]
             partner_id = payment.partner_id.id or base_line.partner_id.id
+            ref_label = payment.check_number or payment.name or "Check"
 
             if vat:
                 commands.append(
@@ -393,7 +435,7 @@ class AccountPayment(models.Model):
                         0,
                         0,
                         {
-                            "name": f"VAT ({payment.vat_rate}%) - {payment.check_number or payment.name or 'Check'}",
+                            "name": f"Input VAT ({payment.vat_rate}%) - {ref_label}",
                             "account_id": vat_acc.id,
                             "partner_id": partner_id,
                             "debit": vat,
@@ -408,7 +450,7 @@ class AccountPayment(models.Model):
                         0,
                         0,
                         {
-                            "name": f"Withholding Tax ({payment.wht_rate}) - {payment.check_number or payment.name or 'Check'}",
+                            "name": f"WHT Payable ({payment.wht_rate}) - {ref_label}",
                             "account_id": wht_acc.id,
                             "partner_id": partner_id,
                             "debit": 0.0,
@@ -417,14 +459,83 @@ class AccountPayment(models.Model):
                     )
                 )
 
-            was_posted = move.state == "posted"
-            if was_posted:
-                move.button_draft()
             move.with_context(skip_account_move_synchronization=True).write(
                 {"line_ids": commands}
             )
-            if was_posted:
-                move.action_post()
+
+    def action_mark_as_paid(self):
+        for payment in self:
+            if not payment.move_id or payment.move_id.state != "posted":
+                raise UserError("Confirm the payment before marking it as Paid.")
+
+            liquidity_lines = payment.move_id.line_ids.filtered(
+                lambda l: not l.reconciled
+                and (
+                    l.account_id.account_type in ("asset_cash",)
+                    or l.account_id
+                    in payment.journal_id.outbound_payment_method_line_ids.mapped(
+                        "payment_account_id"
+                    )
+                )
+                and (l.debit > 0 or l.credit > 0)
+            )
+            if not liquidity_lines:
+                liquidity_lines = payment.move_id.line_ids.filtered(
+                    lambda l: not l.reconciled and (l.debit > 0 or l.credit > 0)
+                )
+
+            for line in liquidity_lines:
+                amt = round(abs((line.debit or 0.0) - (line.credit or 0.0)), 2)
+                if amt <= 0:
+                    continue
+                counter_account = (
+                    payment.employee_advance_account_id
+                    or payment.stock_debit_account_id
+                    or payment._find_default_account(
+                        account_types=["asset_current", "liability_current"]
+                    )
+                )
+                if not counter_account:
+                    continue
+
+                is_line_debit = (line.debit or 0.0) > 0
+                settlement_move = self.env["account.move"].create(
+                    {
+                        "journal_id": payment.journal_id.id,
+                        "date": fields.Date.context_today(self),
+                        "ref": f"Paid Settlement - {payment.check_number or payment.name or ''}",
+                        "line_ids": [
+                            (
+                                0,
+                                0,
+                                {
+                                    "name": f"Check Paid Settlement ({payment.check_number or payment.name})",
+                                    "account_id": line.account_id.id,
+                                    "partner_id": payment.partner_id.id,
+                                    "debit": 0.0 if is_line_debit else amt,
+                                    "credit": amt if is_line_debit else 0.0,
+                                },
+                            ),
+                            (
+                                0,
+                                0,
+                                {
+                                    "name": f"Clearing Offset ({payment.check_number or payment.name})",
+                                    "account_id": counter_account.id,
+                                    "partner_id": payment.partner_id.id,
+                                    "debit": amt if is_line_debit else 0.0,
+                                    "credit": 0.0 if is_line_debit else amt,
+                                },
+                            ),
+                        ],
+                    }
+                )
+                settlement_move.action_post()
+                matching_line = settlement_move.line_ids.filtered(
+                    lambda l: l.account_id.id == line.account_id.id and not l.reconciled
+                )
+                if matching_line:
+                    (line + matching_line[0]).reconcile()
 
     def action_post(self):
         self._check_employee_required_when_received_by_employee()
