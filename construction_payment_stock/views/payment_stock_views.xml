@@ -5,7 +5,7 @@
         <field name="model">account.payment</field>
         <field name="inherit_id" ref="account.view_account_payment_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='ref']" position="after">
+            <xpath expr="//field[@name='partner_id']" position="after">
                 <field name="is_construction_material"/>
                 <field name="check_number" invisible="not is_construction_material" required="is_construction_material"/>
                 <field name="construction_project_id" invisible="not is_construction_material"/>
