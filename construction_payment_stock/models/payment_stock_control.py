@@ -230,11 +230,6 @@ class StockPicking(models.Model):
         store=True,
         currency_field="currency_id",
     )
-    remaining_receipt_qty = fields.Float(
-        string="Remaining Receipt Qty",
-        compute="_compute_remaining_receipt_qty",
-        store=True,
-    )
     currency_id = fields.Many2one(
         "res.currency",
         string="Currency",
@@ -286,20 +281,6 @@ class StockPicking(models.Model):
             picking.remaining_balance_value = max(
                 (picking.total_picking_value or 0.0) - issued, 0.0
             )
-
-    @api.depends(
-        "move_ids.product_uom_qty",
-        "child_issue_ids.state",
-        "child_issue_ids.move_ids.product_uom_qty",
-    )
-    def _compute_remaining_receipt_qty(self):
-        for picking in self:
-            receipt_qty = sum(picking.move_ids.mapped("product_uom_qty"))
-            done_issues = picking.child_issue_ids.filtered(lambda p: p.state == "done")
-            issued_qty = sum(
-                sum(issue.move_ids.mapped("product_uom_qty")) for issue in done_issues
-            )
-            picking.remaining_receipt_qty = max(receipt_qty - issued_qty, 0.0)
 
 
 class StockMove(models.Model):
