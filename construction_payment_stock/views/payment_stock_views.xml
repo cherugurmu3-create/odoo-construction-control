@@ -41,15 +41,15 @@
                                 <field name="amount" string="Gross Check Amount"/>
                                 <field name="vat_rate"/>
                                 <field name="wht_rate"/>
-                                <field name="vat_amount"/>
-                                <field name="withholding_amount"/>
-                                <field name="net_material_advance"/>
+                                <field name="vat_amount" readonly="1"/>
+                                <field name="withholding_amount" readonly="1"/>
+                                <field name="net_material_advance" readonly="1"/>
                             </group>
                             <group string="Store Stock &amp; Advance Balance">
-                                <field name="total_received_value"/>
-                                <field name="total_issued_value"/>
-                                <field name="remaining_store_value"/>
-                                <field name="unspent_check_balance"/>
+                                <field name="total_received_value" readonly="1"/>
+                                <field name="total_issued_value" readonly="1"/>
+                                <field name="remaining_store_value" readonly="1"/>
+                                <field name="unspent_check_balance" readonly="1"/>
                             </group>
                         </group>
                         <field name="receipt_ids" readonly="1">
@@ -64,6 +64,27 @@
                         </field>
                     </page>
                 </notebook>
+            </xpath>
+        </field>
+    </record>
+
+    <!-- Extend Stock Picking Form -->
+    <record id="view_stock_picking_form_construction_control" model="ir.ui.view">
+        <field name="name">stock.picking.form.construction.control</field>
+        <field name="model">stock.picking</field>
+        <field name="inherit_id" ref="stock.view_picking_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet" position="inside">
+                <group string="Construction Source &amp; Valuation">
+                    <group>
+                        <field name="source_payment_id"/>
+                        <field name="source_receipt_id"/>
+                        <field name="construction_project_id"/>
+                        <field name="total_picking_value" readonly="1"/>
+                        <field name="issued_value" readonly="1"/>
+                        <field name="remaining_balance_value" readonly="1"/>
+                    </group>
+                </group>
             </xpath>
         </field>
     </record>
