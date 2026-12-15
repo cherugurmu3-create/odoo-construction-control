@@ -83,6 +83,7 @@
                         <field name="total_picking_value"/>
                         <field name="issued_value"/>
                         <field name="remaining_balance_value"/>
+                        <field name="remaining_receipt_qty"/>
                     </group>
                 </group>
             </xpath>
