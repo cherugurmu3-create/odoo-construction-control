@@ -29,6 +29,7 @@
                 <group string="Construction Payment Details">
                     <group>
                         <field name="is_construction_material"/>
+                        <field name="journal_id" string="Bank / Journal" invisible="not is_construction_material"/>
                         <field name="check_number" invisible="not is_construction_material"/>
                         <field name="construction_project_id" invisible="not is_construction_material"/>
                         <field name="partner_tin" invisible="not is_construction_material"/>
