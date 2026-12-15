@@ -54,26 +54,25 @@ class AccountPayment(models.Model):
     wht_rate = fields.Selection(
         [
             ("0", "No Withholding (0%)"),
-            ("2", "2% (Goods / Construction Materials)"),
-            ("10", "10% (Services / Consultancy)"),
-            ("30", "30% (No TIN / Non-Registered)"),
+            ("3_goods", "Goods / Materials (> 20,000)"),
+            ("2_goods", "Goods / Materials 2% (> 20,000)"),
+            ("3_services", "Services (>= 10,000)"),
+            ("30_notins", "No TIN / Non-Registered (30%)"),
         ],
-        string="Withholding Rate",
-        default="2",
+        string="Withholding Type",
+        default="3_goods",
     )
 
     vat_amount = fields.Monetary(
         string="VAT Amount",
         compute="_compute_ethiopian_taxes",
         store=True,
-        readonly=False,
         currency_field="currency_id",
     )
     withholding_amount = fields.Monetary(
         string="Withholding Tax",
         compute="_compute_ethiopian_taxes",
         store=True,
-        readonly=False,
         currency_field="currency_id",
     )
     net_material_advance = fields.Monetary(
@@ -141,13 +140,21 @@ class AccountPayment(models.Model):
                 payment.withholding_amount = 0.0
                 continue
 
-            gross = payment.amount
+            gross = payment.amount or 0.0
             vat_pct = float(payment.vat_rate or 0) / 100.0
-            wht_pct = float(payment.wht_rate or 0) / 100.0
+            payment.vat_amount = round(gross * vat_pct, 2)
 
-            base_amount = gross / (1.0 + vat_pct) if vat_pct else gross
-            payment.vat_amount = round(gross - base_amount, 2)
-            payment.withholding_amount = round(base_amount * wht_pct, 2)
+            wht_type = payment.wht_rate or "0"
+            if wht_type == "3_goods" and gross > 20000.0:
+                payment.withholding_amount = round(gross * 0.03, 2)
+            elif wht_type == "2_goods" and gross > 20000.0:
+                payment.withholding_amount = round(gross * 0.02, 2)
+            elif wht_type == "3_services" and gross >= 10000.0:
+                payment.withholding_amount = round(gross * 0.03, 2)
+            elif wht_type == "30_notins":
+                payment.withholding_amount = round(gross * 0.30, 2)
+            else:
+                payment.withholding_amount = 0.0
 
     @api.depends(
         "amount",
