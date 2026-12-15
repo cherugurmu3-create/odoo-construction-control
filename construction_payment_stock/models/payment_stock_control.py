@@ -25,41 +25,6 @@ class ResPartner(models.Model):
                     partner.display_name = f"{partner.display_name} [{tin_clean}]"
 
 
-class HrEmployee(models.Model):
-    _inherit = "hr.employee"
-
-    construction_payment_ids = fields.One2many(
-        "account.payment",
-        "employee_id",
-        string="Construction Checks",
-    )
-    open_advance_balance = fields.Monetary(
-        string="Open Check Advance Balance",
-        compute="_compute_open_advance_balance",
-        currency_field="currency_id",
-    )
-    currency_id = fields.Many2one(
-        "res.currency",
-        string="Currency",
-        default=lambda self: self.env.company.currency_id,
-    )
-
-    @api.depends(
-        "construction_payment_ids.state",
-        "construction_payment_ids.employee_advance_balance",
-    )
-    def _compute_open_advance_balance(self):
-        for emp in self:
-            active_payments = emp.construction_payment_ids.filtered(
-                lambda p: p.is_construction_material
-                and p.is_received_by_employee
-                and p.state != "cancel"
-            )
-            emp.open_advance_balance = sum(
-                active_payments.mapped("employee_advance_balance")
-            )
-
-
 class AccountPayment(models.Model):
     _inherit = "account.payment"
 
