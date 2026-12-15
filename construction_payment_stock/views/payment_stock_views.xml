@@ -56,7 +56,7 @@
                 <field name="total_picking_value"/>
                 <field name="remaining_balance_value" invisible="picking_type_code != 'incoming'"/>
             </xpath>
-            <xpath expr="//field[@name='move_ids_without_package']//list//field[@name='product_uom_qty']" position="after">
+            <xpath expr="//field[@name='move_ids_without_package']//list" position="inside">
                 <field name="unit_purchase_price"/>
                 <field name="line_total_value"/>
                 <field name="remaining_receipt_qty" optional="show"/>
