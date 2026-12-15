@@ -56,10 +56,19 @@
                 <field name="total_picking_value"/>
                 <field name="remaining_balance_value" invisible="picking_type_code != 'incoming'"/>
             </xpath>
-            <xpath expr="//field[@name='move_ids_without_package']//list" position="inside">
-                <field name="unit_purchase_price"/>
-                <field name="line_total_value"/>
-                <field name="remaining_receipt_qty" optional="show"/>
+            <xpath expr="//sheet" position="inside">
+                <notebook>
+                    <page string="Material Line Control">
+                        <field name="move_ids_without_package">
+                            <list>
+                                <field name="product_id"/>
+                                <field name="unit_purchase_price"/>
+                                <field name="line_total_value"/>
+                                <field name="remaining_receipt_qty" optional="show"/>
+                            </list>
+                        </field>
+                    </page>
+                </notebook>
             </xpath>
         </field>
     </record>
