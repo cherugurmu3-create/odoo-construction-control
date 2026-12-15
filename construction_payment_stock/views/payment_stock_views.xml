@@ -31,7 +31,7 @@
             <xpath expr="//field[@name='partner_id']" position="after">
                 <field name="is_construction_material"/>
                 <field name="check_number" invisible="not is_construction_material"/>
-                <field name="project_id" invisible="not is_construction_material"/>
+                <field name="construction_project_id" invisible="not is_construction_material"/>
                 <field name="partner_tin" invisible="not is_construction_material"/>
             </xpath>
             <xpath expr="//sheet/group[last()]" position="after">
@@ -75,7 +75,7 @@
         <field name="arch" type="xml">
             <xpath expr="//field[@name='amount']" position="after">
                 <field name="check_number" optional="show"/>
-                <field name="project_id" optional="show"/>
+                <field name="construction_project_id" optional="show"/>
                 <field name="partner_tin" optional="show"/>
                 <field name="vat_amount" optional="show"/>
                 <field name="withholding_amount" optional="show"/>
@@ -97,7 +97,7 @@
             <xpath expr="//field[@name='origin']" position="after">
                 <field name="source_payment_id"/>
                 <field name="source_receipt_id"/>
-                <field name="project_id"/>
+                <field name="construction_project_id"/>
                 <field name="total_picking_value"/>
             </xpath>
             <xpath expr="//field[@name='move_ids']/list/field[@name='product_uom_qty']" position="after">
