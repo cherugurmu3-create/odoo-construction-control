@@ -210,6 +210,7 @@ class StockPicking(models.Model):
         compute="_compute_project_from_source",
         store=True,
         readonly=False,
+        recursive=True,
     )
     total_picking_value = fields.Monetary(
         string="Total Picking Value",
