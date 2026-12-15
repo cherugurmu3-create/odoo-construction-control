@@ -63,26 +63,34 @@ class AccountPayment(models.Model):
         default=False,
     )
 
-    # Optional accounts for auto VAT/WHT on payment & Stock Debit/Employee credit on receipt
+    # Ethiopian Construction CoA defaults (can still be overridden manually if desired)
     vat_account_id = fields.Many2one(
         "account.account",
         string="VAT Account",
-        check_company=True,
+        compute="_compute_default_accounts",
+        store=True,
+        readonly=False,
     )
     wht_account_id = fields.Many2one(
         "account.account",
         string="Withholding Tax Account",
-        check_company=True,
+        compute="_compute_default_accounts",
+        store=True,
+        readonly=False,
     )
     employee_advance_account_id = fields.Many2one(
         "account.account",
         string="Employee Advance Account",
-        check_company=True,
+        compute="_compute_default_accounts",
+        store=True,
+        readonly=False,
     )
     stock_debit_account_id = fields.Many2one(
         "account.account",
         string="Stock / Inventory Debit Account",
-        check_company=True,
+        compute="_compute_default_accounts",
+        store=True,
+        readonly=False,
     )
 
     vat_rate = fields.Selection(
@@ -160,6 +168,82 @@ class AccountPayment(models.Model):
         store=True,
         currency_field="currency_id",
     )
+
+    def _find_default_account(
+        self, codes=None, keywords=None, account_types=None, fallback=None
+    ):
+        Account = self.env["account.account"]
+        company = self.company_id or self.env.company
+        base_domain = []
+        if "company_ids" in Account._fields:
+            base_domain.append(("company_ids", "in", [company.id]))
+        elif "company_id" in Account._fields:
+            base_domain.append(("company_id", "=", company.id))
+
+        if codes and "code" in Account._fields:
+            for code in codes:
+                acc = Account.search(
+                    list(base_domain) + [("code", "=ilike", code)], limit=1
+                )
+                if acc:
+                    return acc
+
+        for kw in keywords or []:
+            domain = list(base_domain) + [("name", "ilike", kw)]
+            if account_types and "account_type" in Account._fields:
+                domain.append(("account_type", "in", account_types))
+            acc = Account.search(domain, limit=1)
+            if acc:
+                return acc
+
+        if account_types and "account_type" in Account._fields:
+            acc = Account.search(
+                list(base_domain) + [("account_type", "in", account_types)], limit=1
+            )
+            if acc:
+                return acc
+
+        return fallback or Account.search(base_domain, limit=1)
+
+    @api.depends("company_id", "journal_id", "partner_id", "is_construction_material")
+    def _compute_default_accounts(self):
+        for payment in self:
+            fallback_acc = (
+                payment.partner_id.property_account_payable_id
+                or (
+                    payment.journal_id.outbound_payment_method_line_ids[:1].payment_account_id
+                    if payment.journal_id
+                    else False
+                )
+            )
+            if not payment.vat_account_id:
+                payment.vat_account_id = payment._find_default_account(
+                    codes=["1350", "1107.001", "2402", "2260"],
+                    keywords=["input vat", "vat receivable", "vat"],
+                    account_types=["asset_current", "liability_current"],
+                    fallback=fallback_acc,
+                )
+            if not payment.wht_account_id:
+                payment.wht_account_id = payment._find_default_account(
+                    codes=["2270", "2403"],
+                    keywords=["withholding tax payable", "withholding", "wht"],
+                    account_types=["liability_current", "asset_current"],
+                    fallback=fallback_acc,
+                )
+            if not payment.employee_advance_account_id:
+                payment.employee_advance_account_id = payment._find_default_account(
+                    codes=["1104", "1310", "1040"],
+                    keywords=["employee advance", "advance", "receivable"],
+                    account_types=["asset_current", "asset_receivable"],
+                    fallback=fallback_acc,
+                )
+            if not payment.stock_debit_account_id:
+                payment.stock_debit_account_id = payment._find_default_account(
+                    codes=["1411", "1030", "1105"],
+                    keywords=["construction material", "material", "inventory", "stock"],
+                    account_types=["asset_current", "expense"],
+                    fallback=fallback_acc,
+                )
 
     @api.onchange("is_received_by_employee")
     def _onchange_is_received_by_employee(self):
@@ -272,6 +356,8 @@ class AccountPayment(models.Model):
             if not payment.is_construction_material or not payment.move_id:
                 continue
 
+            payment._compute_default_accounts()
+
             vat = round(payment.vat_amount or 0.0, 2)
             wht = round(payment.withholding_amount or 0.0, 2)
             if not vat and not wht:
@@ -289,21 +375,15 @@ class AccountPayment(models.Model):
             if base_line.debit <= 0:
                 continue
 
-            new_advance_debit = round(max(base_line.debit - vat - wht, 0.0), 2)
-            if new_advance_debit + vat + wht != round(base_line.debit, 2):
+            vat_acc = payment.vat_account_id or base_line.account_id
+            wht_acc = payment.wht_account_id or base_line.account_id
+
+            if vat + wht > base_line.debit:
                 raise UserError(
-                    "Construction tax split does not match the payment debit amount."
+                    "VAT and Withholding Tax exceed the payment debit amount."
                 )
 
-            if vat and not payment.vat_account_id:
-                raise UserError(
-                    "Please select a VAT Account before confirming a check with VAT Amount."
-                )
-            if wht and not payment.wht_account_id:
-                raise UserError(
-                    "Please select a Withholding Tax Account before confirming a check with Withholding Tax."
-                )
-
+            new_advance_debit = round(base_line.debit - vat - wht, 2)
             commands = [(1, base_line.id, {"debit": new_advance_debit, "credit": 0.0})]
             partner_id = payment.partner_id.id or base_line.partner_id.id
 
@@ -314,7 +394,7 @@ class AccountPayment(models.Model):
                         0,
                         {
                             "name": f"VAT ({payment.vat_rate}%) - {payment.check_number or payment.name or 'Check'}",
-                            "account_id": payment.vat_account_id.id,
+                            "account_id": vat_acc.id,
                             "partner_id": partner_id,
                             "debit": vat,
                             "credit": 0.0,
@@ -329,7 +409,7 @@ class AccountPayment(models.Model):
                         0,
                         {
                             "name": f"Withholding Tax ({payment.wht_rate}) - {payment.check_number or payment.name or 'Check'}",
-                            "account_id": payment.wht_account_id.id,
+                            "account_id": wht_acc.id,
                             "partner_id": partner_id,
                             "debit": 0.0,
                             "credit": wht,
@@ -466,10 +546,11 @@ class StockPicking(models.Model):
             if amount <= 0:
                 continue
 
-            if payment.stock_debit_account_id and payment.employee_advance_account_id:
-                journal = payment.journal_id
-                if not journal:
-                    continue
+            payment._compute_default_accounts()
+            stock_acc = payment.stock_debit_account_id
+            adv_acc = payment.employee_advance_account_id
+            journal = payment.journal_id
+            if stock_acc and adv_acc and journal:
                 holder_label = (
                     payment.employee_id.name
                     if (payment.is_received_by_employee and payment.employee_id)
@@ -485,7 +566,7 @@ class StockPicking(models.Model):
                             0,
                             {
                                 "name": f"Stock Receipt Debit ({picking.name})",
-                                "account_id": payment.stock_debit_account_id.id,
+                                "account_id": stock_acc.id,
                                 "partner_id": payment.partner_id.id,
                                 "debit": amount,
                                 "credit": 0.0,
@@ -496,7 +577,7 @@ class StockPicking(models.Model):
                             0,
                             {
                                 "name": f"Advance / Balance Settlement ({holder_label})",
-                                "account_id": payment.employee_advance_account_id.id,
+                                "account_id": adv_acc.id,
                                 "partner_id": payment.partner_id.id,
                                 "debit": 0.0,
                                 "credit": amount,
