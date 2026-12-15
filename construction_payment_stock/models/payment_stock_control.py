@@ -1,6 +1,6 @@
 import re
 from odoo import api, fields, models
-from odoo.exceptions import ValidationError
+from odoo.exceptions import UserError, ValidationError
 
 
 class ResPartner(models.Model):
@@ -25,11 +25,50 @@ class ResPartner(models.Model):
                     partner.display_name = f"{partner.display_name} [{tin_clean}]"
 
 
+class HrEmployee(models.Model):
+    _inherit = "hr.employee"
+
+    construction_payment_ids = fields.One2many(
+        "account.payment",
+        "employee_id",
+        string="Construction Checks",
+    )
+    open_advance_balance = fields.Monetary(
+        string="Open Check Advance Balance",
+        compute="_compute_open_advance_balance",
+        currency_field="currency_id",
+    )
+    currency_id = fields.Many2one(
+        "res.currency",
+        string="Currency",
+        default=lambda self: self.env.company.currency_id,
+    )
+
+    @api.depends(
+        "construction_payment_ids.state",
+        "construction_payment_ids.employee_advance_balance",
+    )
+    def _compute_open_advance_balance(self):
+        for emp in self:
+            active_payments = emp.construction_payment_ids.filtered(
+                lambda p: p.is_construction_material
+                and p.is_received_by_employee
+                and p.state != "cancel"
+            )
+            emp.open_advance_balance = sum(
+                active_payments.mapped("employee_advance_balance")
+            )
+
+
 class AccountPayment(models.Model):
     _inherit = "account.payment"
 
     is_construction_material = fields.Boolean(
         string="Construction Material Check",
+        default=False,
+    )
+    is_received_by_employee = fields.Boolean(
+        string="Received by Employee",
         default=False,
     )
     check_number = fields.Char(string="Check Number")
@@ -41,6 +80,44 @@ class AccountPayment(models.Model):
         compute="_compute_partner_tin",
         store=True,
         readonly=False,
+    )
+
+    # Employee taking check, buying items & bringing supplier invoice
+    employee_id = fields.Many2one(
+        "hr.employee",
+        string="Employee",
+    )
+    supplier_invoice_ref = fields.Char(
+        string="Supplier Invoice No.",
+    )
+    supplier_invoice_date = fields.Date(
+        string="Supplier Invoice Date",
+    )
+    invoice_submitted = fields.Boolean(
+        string="Supplier Invoice Brought",
+        default=False,
+    )
+
+    # Optional accounts for auto VAT/WHT on payment & Stock Debit/Employee credit on receipt
+    vat_account_id = fields.Many2one(
+        "account.account",
+        string="VAT Account",
+        check_company=True,
+    )
+    wht_account_id = fields.Many2one(
+        "account.account",
+        string="Withholding Tax Account",
+        check_company=True,
+    )
+    employee_advance_account_id = fields.Many2one(
+        "account.account",
+        string="Employee Advance Account",
+        check_company=True,
+    )
+    stock_debit_account_id = fields.Many2one(
+        "account.account",
+        string="Stock / Inventory Debit Account",
+        check_company=True,
     )
 
     vat_rate = fields.Selection(
@@ -81,6 +158,12 @@ class AccountPayment(models.Model):
         store=True,
         currency_field="currency_id",
     )
+    employee_advance_balance = fields.Monetary(
+        string="Employee Balance (0 When Received)",
+        compute="_compute_store_balances",
+        store=True,
+        currency_field="currency_id",
+    )
 
     receipt_ids = fields.One2many(
         "stock.picking",
@@ -112,6 +195,24 @@ class AccountPayment(models.Model):
         store=True,
         currency_field="currency_id",
     )
+
+    @api.onchange("is_received_by_employee")
+    def _onchange_is_received_by_employee(self):
+        for payment in self:
+            if not payment.is_received_by_employee:
+                payment.employee_id = False
+
+    @api.constrains("is_construction_material", "is_received_by_employee", "employee_id")
+    def _check_employee_required_when_received_by_employee(self):
+        for payment in self:
+            if (
+                payment.is_construction_material
+                and payment.is_received_by_employee
+                and not payment.employee_id
+            ):
+                raise ValidationError(
+                    "Employee is mandatory when 'Received by Employee' is selected."
+                )
 
     @api.depends("partner_id", "partner_id.vat")
     def _compute_partner_tin(self):
@@ -161,6 +262,7 @@ class AccountPayment(models.Model):
         "vat_amount",
         "withholding_amount",
         "is_construction_material",
+        "is_received_by_employee",
         "receipt_ids.state",
         "receipt_ids.picking_type_code",
         "receipt_ids.total_picking_value",
@@ -191,6 +293,99 @@ class AccountPayment(models.Model):
             payment.total_issued_value = issued_val
             payment.remaining_store_value = remaining_store
             payment.unspent_check_balance = unspent_advance
+            payment.employee_advance_balance = (
+                unspent_advance
+                if (
+                    payment.is_construction_material
+                    and payment.is_received_by_employee
+                )
+                else 0.0
+            )
+
+    def _apply_construction_tax_journal_lines(self):
+        for payment in self:
+            if not payment.is_construction_material or not payment.move_id:
+                continue
+
+            vat = round(payment.vat_amount or 0.0, 2)
+            wht = round(payment.withholding_amount or 0.0, 2)
+            if not vat and not wht:
+                continue
+
+            move = payment.move_id
+            partner_lines = move.line_ids.filtered(
+                lambda l: l.account_id.account_type
+                in ("asset_receivable", "liability_payable")
+            )
+            if not partner_lines:
+                continue
+
+            base_line = partner_lines[0]
+            if base_line.debit <= 0:
+                continue
+
+            new_advance_debit = round(max(base_line.debit - vat - wht, 0.0), 2)
+            if new_advance_debit + vat + wht != round(base_line.debit, 2):
+                raise UserError(
+                    "Construction tax split does not match the payment debit amount."
+                )
+
+            if vat and not payment.vat_account_id:
+                raise UserError(
+                    "Please select a VAT Account before confirming a check with VAT Amount."
+                )
+            if wht and not payment.wht_account_id:
+                raise UserError(
+                    "Please select a Withholding Tax Account before confirming a check with Withholding Tax."
+                )
+
+            commands = [(1, base_line.id, {"debit": new_advance_debit, "credit": 0.0})]
+            partner_id = payment.partner_id.id or base_line.partner_id.id
+
+            if vat:
+                commands.append(
+                    (
+                        0,
+                        0,
+                        {
+                            "name": f"VAT ({payment.vat_rate}%) - {payment.check_number or payment.name or 'Check'}",
+                            "account_id": payment.vat_account_id.id,
+                            "partner_id": partner_id,
+                            "debit": vat,
+                            "credit": 0.0,
+                        },
+                    )
+                )
+
+            if wht:
+                commands.append(
+                    (
+                        0,
+                        0,
+                        {
+                            "name": f"Withholding Tax ({payment.wht_rate}) - {payment.check_number or payment.name or 'Check'}",
+                            "account_id": payment.wht_account_id.id,
+                            "partner_id": partner_id,
+                            "debit": 0.0,
+                            "credit": wht,
+                        },
+                    )
+                )
+
+            was_posted = move.state == "posted"
+            if was_posted:
+                move.button_draft()
+            move.with_context(skip_account_move_synchronization=True).write(
+                {"line_ids": commands}
+            )
+            if was_posted:
+                move.action_post()
+
+    def action_post(self):
+        self._check_employee_required_when_received_by_employee()
+        res = super().action_post()
+        self._apply_construction_tax_journal_lines()
+        return res
 
 
 class StockPicking(models.Model):
@@ -288,6 +483,71 @@ class StockPicking(models.Model):
             picking.remaining_balance_value = max(
                 (picking.total_picking_value or 0.0) - issued, 0.0
             )
+
+    def _post_receipt_stock_debit_move(self):
+        for picking in self:
+            if (
+                picking.state != "done"
+                or picking.picking_type_code != "incoming"
+                or not picking.source_payment_id
+            ):
+                continue
+
+            payment = picking.source_payment_id
+            if not payment.is_construction_material:
+                continue
+
+            amount = round(picking.total_picking_value or 0.0, 2)
+            if amount <= 0:
+                continue
+
+            if payment.stock_debit_account_id and payment.employee_advance_account_id:
+                journal = payment.journal_id
+                if not journal:
+                    continue
+                holder_label = (
+                    payment.employee_id.name
+                    if (payment.is_received_by_employee and payment.employee_id)
+                    else (payment.partner_id.name or "Supplier")
+                )
+                move_vals = {
+                    "journal_id": journal.id,
+                    "date": fields.Date.context_today(self),
+                    "ref": f"{picking.name} - {holder_label}",
+                    "line_ids": [
+                        (
+                            0,
+                            0,
+                            {
+                                "name": f"Stock Receipt Debit ({picking.name})",
+                                "account_id": payment.stock_debit_account_id.id,
+                                "partner_id": payment.partner_id.id,
+                                "debit": amount,
+                                "credit": 0.0,
+                            },
+                        ),
+                        (
+                            0,
+                            0,
+                            {
+                                "name": f"Advance / Balance Settlement ({holder_label})",
+                                "account_id": payment.employee_advance_account_id.id,
+                                "partner_id": payment.partner_id.id,
+                                "debit": 0.0,
+                                "credit": amount,
+                            },
+                        ),
+                    ],
+                }
+                move = self.env["account.move"].create(move_vals)
+                move.action_post()
+
+    def _action_done(self):
+        res = super()._action_done()
+        self._compute_total_picking_value()
+        self.mapped("source_payment_id")._compute_store_balances()
+        self._post_receipt_stock_debit_move()
+        return res
 
 
 class StockMove(models.Model):
