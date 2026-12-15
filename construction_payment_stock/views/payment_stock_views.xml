@@ -19,7 +19,7 @@
               action="action_construction_check_ledger"
               sequence="10"/>
 
-    <!-- Extend Account Payment Form & List -->
+    <!-- Extend Account Payment Form -->
     <record id="view_account_payment_form_construction_control" model="ir.ui.view">
         <field name="name">account.payment.form.construction.control</field>
         <field name="model">account.payment</field>
@@ -34,37 +34,40 @@
                 <field name="project_id" invisible="not is_construction_material"/>
                 <field name="partner_tin" invisible="not is_construction_material"/>
             </xpath>
-            <xpath expr="//sheet/notebook" position="inside">
-                <page string="Store Receipt &amp; Balance Control" name="store_receipt_balance_control" invisible="not is_construction_material">
-                    <group>
-                        <group string="CHECK &amp; TAX BREAKDOWN">
-                            <field name="amount" string="Gross Check Amount"/>
-                            <field name="vat_rate"/>
-                            <field name="wht_rate"/>
-                            <field name="vat_amount"/>
-                            <field name="withholding_amount"/>
-                            <field name="net_material_advance"/>
+            <xpath expr="//sheet/group[last()]" position="after">
+                <notebook invisible="not is_construction_material">
+                    <page string="Store Receipt &amp; Balance Control" name="store_receipt_balance_control">
+                        <group>
+                            <group string="CHECK &amp; TAX BREAKDOWN">
+                                <field name="amount" string="Gross Check Amount"/>
+                                <field name="vat_rate"/>
+                                <field name="wht_rate"/>
+                                <field name="vat_amount"/>
+                                <field name="withholding_amount"/>
+                                <field name="net_material_advance"/>
+                            </group>
+                            <group string="STORE STOCK &amp; ADVANCE BALANCE">
+                                <field name="total_received_value"/>
+                                <field name="total_issued_value"/>
+                                <field name="remaining_store_balance_value"/>
+                                <field name="unspent_advance_value"/>
+                            </group>
                         </group>
-                        <group string="STORE STOCK &amp; ADVANCE BALANCE">
-                            <field name="total_received_value"/>
-                            <field name="total_issued_value"/>
-                            <field name="remaining_store_balance_value"/>
-                            <field name="unspent_advance_value"/>
-                        </group>
-                    </group>
-                    <field name="issue_picking_ids" readonly="1">
-                        <list>
-                            <field name="name" string="Reference"/>
-                            <field name="scheduled_date" string="Scheduled Date"/>
-                            <field name="total_picking_value" string="Total Picking Value"/>
-                            <field name="state" string="Status"/>
-                        </list>
-                    </field>
-                </page>
+                        <field name="issue_picking_ids" readonly="1">
+                            <list>
+                                <field name="name" string="Reference"/>
+                                <field name="scheduled_date" string="Scheduled Date"/>
+                                <field name="total_picking_value" string="Total Picking Value"/>
+                                <field name="state" string="Status"/>
+                            </list>
+                        </field>
+                    </page>
+                </notebook>
             </xpath>
         </field>
     </record>
 
+    <!-- Extend Account Payment List -->
     <record id="view_account_payment_list_construction_control" model="ir.ui.view">
         <field name="name">account.payment.list.construction.control</field>
         <field name="model">account.payment</field>
@@ -85,7 +88,7 @@
         </field>
     </record>
 
-    <!-- Extend Stock Picking Form for Source Payment, Receipt & Project -->
+    <!-- Extend Stock Picking Form -->
     <record id="view_stock_picking_form_construction_control" model="ir.ui.view">
         <field name="name">stock.picking.form.construction.control</field>
         <field name="model">stock.picking</field>
