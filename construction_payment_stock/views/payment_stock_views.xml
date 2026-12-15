@@ -29,10 +29,22 @@
                 <group string="Construction Payment Details">
                     <group>
                         <field name="is_construction_material"/>
-                        <field name="journal_id" string="Bank / Journal" invisible="not is_construction_material"/>
+                        <field name="is_received_by_employee" invisible="not is_construction_material"/>
+                        <field name="journal_id"
+                               string="Bank"
+                               domain="[('type', '=', 'bank')]"
+                               invisible="not is_construction_material"/>
                         <field name="check_number" invisible="not is_construction_material"/>
                         <field name="construction_project_id" invisible="not is_construction_material"/>
                         <field name="partner_tin" invisible="not is_construction_material"/>
+                    </group>
+                    <group string="Employee Purchase &amp; Supplier Invoice"
+                           invisible="not is_construction_material or not is_received_by_employee">
+                        <field name="employee_id"
+                               required="is_construction_material and is_received_by_employee"/>
+                        <field name="supplier_invoice_ref"/>
+                        <field name="supplier_invoice_date"/>
+                        <field name="invoice_submitted"/>
                     </group>
                 </group>
                 <notebook invisible="not is_construction_material">
@@ -47,11 +59,20 @@
                                 <field name="net_material_advance" readonly="1"/>
                             </group>
                             <group string="Store Stock &amp; Advance Balance">
+                                <field name="employee_advance_balance"
+                                       invisible="not is_received_by_employee"
+                                       readonly="1"/>
                                 <field name="total_received_value" readonly="1"/>
                                 <field name="total_issued_value" readonly="1"/>
                                 <field name="remaining_store_value" readonly="1"/>
                                 <field name="unspent_check_balance" readonly="1"/>
                             </group>
+                        </group>
+                        <group string="Journal Accounts (Auto-Posted on Confirm &amp; Receipt)">
+                            <field name="vat_account_id"/>
+                            <field name="wht_account_id"/>
+                            <field name="stock_debit_account_id"/>
+                            <field name="employee_advance_account_id"/>
                         </group>
                         <field name="receipt_ids" readonly="1">
                             <list>
