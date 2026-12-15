@@ -113,7 +113,7 @@ class AccountPayment(models.Model):
         currency_field="currency_id",
     )
     remaining_store_value = fields.Monetary(
-        string="Remaining Store Balance Value",
+        string="Remaining Store Value",
         related="remaining_store_balance_value",
         store=True,
         currency_field="currency_id",
@@ -121,6 +121,12 @@ class AccountPayment(models.Model):
     unspent_advance_value = fields.Monetary(
         string="Unspent Material Advance",
         compute="_compute_store_balances",
+        store=True,
+        currency_field="currency_id",
+    )
+    unspent_check_balance = fields.Monetary(
+        string="Unspent Check Balance",
+        related="unspent_advance_value",
         store=True,
         currency_field="currency_id",
     )
