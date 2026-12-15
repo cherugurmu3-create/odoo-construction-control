@@ -33,7 +33,9 @@ class AccountPayment(models.Model):
         default=False,
     )
     check_number = fields.Char(string="Check Number")
-    project_id = fields.Many2one("project.project", string="Construction Project")
+    construction_project_id = fields.Many2one(
+        "project.project", string="Construction Project"
+    )
     partner_tin = fields.Char(
         string="Supplier TIN",
         compute="_compute_partner_tin",
@@ -160,15 +162,17 @@ class AccountPayment(models.Model):
         "receipt_picking_ids.state",
         "receipt_picking_ids.picking_type_code",
         "receipt_picking_ids.total_picking_value",
-        "receipt_picking_ids.child_issue_ids.state",
-        "receipt_picking_ids.child_issue_ids.total_picking_value",
     )
     def _compute_store_balances(self):
         for payment in self:
             gross = payment.amount or 0.0
             vat = payment.vat_amount or 0.0
             wht = payment.withholding_amount or 0.0
-            net_advance = max(gross - vat - wht, 0.0) if payment.is_construction_material else gross
+            net_advance = (
+                max(gross - vat - wht, 0.0)
+                if payment.is_construction_material
+                else gross
+            )
 
             done_receipts = payment.receipt_picking_ids.filtered(
                 lambda p: p.state == "done" and p.picking_type_code == "incoming"
@@ -208,7 +212,7 @@ class StockPicking(models.Model):
         "source_receipt_id",
         string="Site Issues",
     )
-    project_id = fields.Many2one(
+    construction_project_id = fields.Many2one(
         "project.project",
         string="Construction Project",
         compute="_compute_project_from_source",
@@ -227,15 +231,34 @@ class StockPicking(models.Model):
         default=lambda self: self.env.company.currency_id,
     )
 
-    @api.depends("source_payment_id", "source_payment_id.project_id", "source_receipt_id", "source_receipt_id.project_id")
+    @api.depends(
+        "source_payment_id",
+        "source_payment_id.construction_project_id",
+        "source_receipt_id",
+        "source_receipt_id.construction_project_id",
+    )
     def _compute_project_from_source(self):
         for picking in self:
-            if picking.source_payment_id and picking.source_payment_id.project_id:
-                picking.project_id = picking.source_payment_id.project_id
-            elif picking.source_receipt_id and picking.source_receipt_id.project_id:
-                picking.project_id = picking.source_receipt_id.project_id
+            if (
+                picking.source_payment_id
+                and picking.source_payment_id.construction_project_id
+            ):
+                picking.construction_project_id = (
+                    picking.source_payment_id.construction_project_id
+                )
+            elif (
+                picking.source_receipt_id
+                and picking.source_receipt_id.construction_project_id
+            ):
+                picking.construction_project_id = (
+                    picking.source_receipt_id.construction_project_id
+                )
 
-    @api.depends("move_ids.line_total_value", "move_ids.product_uom_qty", "move_ids.unit_purchase_price")
+    @api.depends(
+        "move_ids.line_total_value",
+        "move_ids.product_uom_qty",
+        "move_ids.unit_purchase_price",
+    )
     def _compute_total_picking_value(self):
         for picking in self:
             picking.total_picking_value = sum(picking.move_ids.mapped("line_total_value"))
