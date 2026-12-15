@@ -24,31 +24,6 @@ class ResPartner(models.Model):
                 if tin_clean not in (partner.display_name or ""):
                     partner.display_name = f"{partner.display_name} [{tin_clean}]"
 
-    @api.model
-    def _search(self, domain, offset=0, limit=None, order=None, access_rights_uid=None):
-        new_domain = []
-        for item in domain or []:
-            if (
-                isinstance(item, (list, tuple))
-                and len(item) == 3
-                and item[0] == "name"
-                and isinstance(item[2], str)
-                and item[2].strip()
-            ):
-                term = item[2].strip()
-                new_domain.append("|")
-                new_domain.append(item)
-                new_domain.append(("vat", "ilike", term))
-            else:
-                new_domain.append(item)
-        return super()._search(
-            new_domain,
-            offset=offset,
-            limit=limit,
-            order=order,
-            access_rights_uid=access_rights_uid,
-        )
-
 
 class AccountPayment(models.Model):
     _inherit = "account.payment"
