@@ -67,25 +67,4 @@
             </xpath>
         </field>
     </record>
-
-    <!-- Extend Stock Picking Form -->
-    <record id="view_stock_picking_form_construction_control" model="ir.ui.view">
-        <field name="name">stock.picking.form.construction.control</field>
-        <field name="model">stock.picking</field>
-        <field name="inherit_id" ref="stock.view_picking_form"/>
-        <field name="arch" type="xml">
-            <xpath expr="//sheet" position="inside">
-                <group string="Construction Source &amp; Valuation">
-                    <group>
-                        <field name="source_payment_id"/>
-                        <field name="source_receipt_id"/>
-                        <field name="construction_project_id"/>
-                        <field name="total_picking_value"/>
-                        <field name="issued_value"/>
-                        <field name="remaining_balance_value"/>
-                    </group>
-                </group>
-            </xpath>
-        </field>
-    </record>
 </odoo>
