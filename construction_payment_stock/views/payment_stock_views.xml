@@ -25,16 +25,15 @@
         <field name="model">account.payment</field>
         <field name="inherit_id" ref="account.view_account_payment_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='partner_id']" position="attributes">
-                <attribute name="string">Supplier / Payee</attribute>
-            </xpath>
-            <xpath expr="//field[@name='partner_id']" position="after">
-                <field name="is_construction_material"/>
-                <field name="check_number" invisible="not is_construction_material"/>
-                <field name="construction_project_id" invisible="not is_construction_material"/>
-                <field name="partner_tin" invisible="not is_construction_material"/>
-            </xpath>
-            <xpath expr="//sheet/group[last()]" position="after">
+            <xpath expr="//sheet" position="inside">
+                <group string="Construction Payment Details">
+                    <group>
+                        <field name="is_construction_material"/>
+                        <field name="check_number" invisible="not is_construction_material"/>
+                        <field name="construction_project_id" invisible="not is_construction_material"/>
+                        <field name="partner_tin" invisible="not is_construction_material"/>
+                    </group>
+                </group>
                 <notebook invisible="not is_construction_material">
                     <page string="Store Receipt &amp; Balance Control" name="store_receipt_balance_control">
                         <group>
@@ -67,42 +66,21 @@
         </field>
     </record>
 
-    <!-- Extend Account Payment List -->
-    <record id="view_account_payment_list_construction_control" model="ir.ui.view">
-        <field name="name">account.payment.list.construction.control</field>
-        <field name="model">account.payment</field>
-        <field name="inherit_id" ref="account.view_account_payment_tree"/>
-        <field name="arch" type="xml">
-            <xpath expr="//field[@name='amount']" position="after">
-                <field name="check_number" optional="show"/>
-                <field name="construction_project_id" optional="show"/>
-                <field name="partner_tin" optional="show"/>
-                <field name="vat_amount" optional="show"/>
-                <field name="withholding_amount" optional="show"/>
-                <field name="net_material_advance" optional="show"/>
-                <field name="total_received_value" optional="show"/>
-                <field name="total_issued_value" optional="show"/>
-                <field name="remaining_store_balance_value" optional="show"/>
-                <field name="unspent_advance_value" optional="show"/>
-            </xpath>
-        </field>
-    </record>
-
     <!-- Extend Stock Picking Form -->
     <record id="view_stock_picking_form_construction_control" model="ir.ui.view">
         <field name="name">stock.picking.form.construction.control</field>
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
-            <xpath expr="//field[@name='origin']" position="after">
-                <field name="source_payment_id"/>
-                <field name="source_receipt_id"/>
-                <field name="construction_project_id"/>
-                <field name="total_picking_value"/>
-            </xpath>
-            <xpath expr="//field[@name='move_ids']/list/field[@name='product_uom_qty']" position="after">
-                <field name="unit_purchase_price"/>
-                <field name="line_total_value"/>
+            <xpath expr="//sheet" position="inside">
+                <group string="Construction Source &amp; Valuation">
+                    <group>
+                        <field name="source_payment_id"/>
+                        <field name="source_receipt_id"/>
+                        <field name="construction_project_id"/>
+                        <field name="total_picking_value"/>
+                    </group>
+                </group>
             </xpath>
         </field>
     </record>
