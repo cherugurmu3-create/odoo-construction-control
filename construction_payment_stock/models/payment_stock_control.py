@@ -97,10 +97,14 @@ class AccountPayment(models.Model):
         readonly=True,
         copy=False,
     )
+    tax_move_line_ids = fields.One2many(
+        related="tax_move_id.line_ids",
+        string="Tax & Advance Split Lines",
+        readonly=True,
+    )
     payment_move_line_ids = fields.One2many(
-        "account.move.line",
-        compute="_compute_payment_move_line_ids",
-        string="Payment Journal Lines",
+        related="move_id.line_ids",
+        string="Base Payment Journal Lines",
         readonly=True,
     )
 
@@ -179,16 +183,6 @@ class AccountPayment(models.Model):
         store=True,
         currency_field="currency_id",
     )
-
-    @api.depends("move_id", "move_id.line_ids", "tax_move_id", "tax_move_id.line_ids")
-    def _compute_payment_move_line_ids(self):
-        for payment in self:
-            lines = self.env["account.move.line"]
-            if payment.move_id:
-                lines |= payment.move_id.line_ids
-            if payment.tax_move_id:
-                lines |= payment.tax_move_id.line_ids
-            payment.payment_move_line_ids = lines
 
     def _find_default_account(
         self, codes=None, keywords=None, account_types=None, fallback=None
@@ -375,8 +369,8 @@ class AccountPayment(models.Model):
     def _apply_construction_tax_journal_lines(self):
         """
         Posts a balanced companion journal entry for VAT (Debit) and Withholding Tax (Credit),
-        balancing against the Advance / Receivable account so Total Debit == Total Credit
-        without modifying readonly lines on the posted payment move.
+        consistently using payment.employee_advance_account_id as the balancing advance account
+        so financial reporting stays unified on one advance/receivable account.
         """
         AccountMove = self.env["account.move"]
         for payment in self:
@@ -392,7 +386,7 @@ class AccountPayment(models.Model):
 
             vat_acc = payment.vat_account_id
             wht_acc = payment.wht_account_id
-            adv_acc = payment.employee_advance_account_id or vat_acc or wht_acc
+            adv_acc = payment.employee_advance_account_id
             if not adv_acc:
                 continue
 
@@ -430,7 +424,6 @@ class AccountPayment(models.Model):
                     )
                 )
 
-            # Balance net difference (vat debit vs wht credit) on advance/receivable account
             diff = round(vat - wht, 2)
             if diff > 0:
                 line_commands.append(
@@ -438,7 +431,7 @@ class AccountPayment(models.Model):
                         0,
                         0,
                         {
-                            "name": f"Net Advance Tax Offset - {ref_label}",
+                            "name": f"Advance / Receivable Tax Offset - {ref_label}",
                             "account_id": adv_acc.id,
                             "partner_id": partner_id,
                             "debit": 0.0,
@@ -452,7 +445,7 @@ class AccountPayment(models.Model):
                         0,
                         0,
                         {
-                            "name": f"Net Advance WHT Offset - {ref_label}",
+                            "name": f"Advance / Receivable WHT Offset - {ref_label}",
                             "account_id": adv_acc.id,
                             "partner_id": partner_id,
                             "debit": abs(diff),
