@@ -123,23 +123,35 @@
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
+            <!-- Add QTY, Unit Price, Line Total, Remark & optional Expire Date to receipt move lines -->
+            <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom_qty']" position="after">
+                <field name="quantity" string="QTY"/>
+                <field name="unit_purchase_price"/>
+                <field name="line_total_value" readonly="1" sum="Total Value"/>
+                <field name="line_remark" string="Remark"/>
+                <field name="expiry_date" string="Expire Date (Optional)"/>
+            </xpath>
+
             <xpath expr="//sheet" position="inside">
-                <group string="Construction Source &amp; Valuation">
-                    <group string="Receipt Origin">
+                <group string="Construction Source, Store Details &amp; Valuation">
+                    <group string="Receipt Origin &amp; Project / Store">
                         <field name="receipt_source_type"/>
                         <field name="source_payment_id"
                                invisible="receipt_source_type != 'payment'"
                                required="receipt_source_type == 'payment'"/>
                         <field name="partner_id" string="Supplier / Contact"/>
-                        <field name="construction_project_id" string="Receiving Project / Store"/>
                         <field name="source_project_id"
-                               string="Transferred From Project"
+                               string="Transferred From Project (Sender)"
+                               readonly="1"
                                invisible="receipt_source_type != 'project_transfer'"/>
                         <field name="source_transfer_picking_id"
                                invisible="receipt_source_type != 'project_transfer'"/>
+                        <field name="construction_project_id"
+                               string="Receiving Project / Store"
+                               readonly="receipt_source_type == 'payment' and source_payment_id and construction_project_id"/>
                         <field name="source_receipt_id"/>
                     </group>
-                    <group string="Payment Details &amp; Material Value">
+                    <group string="Payment Details, Delivery &amp; Material Value">
                         <field name="payment_check_number"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
                         <field name="payment_partner_tin"
@@ -148,11 +160,28 @@
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
                         <field name="payment_unspent_balance"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
+                        <field name="delivery_note_ref"/>
+                        <field name="delivery_date"/>
+                        <field name="store_location_id"/>
+                        <field name="inspection_passed"/>
                         <field name="total_picking_value" string="Material / Receipt Amount"/>
                         <field name="issued_value" readonly="1"/>
                         <field name="remaining_balance_value" readonly="1"/>
                     </group>
                 </group>
+                <group string="Receipt Remark">
+                    <field name="receipt_remark" nolabel="1" placeholder="Enter store or delivery remarks..."/>
+                </group>
+                <separator string="Receipt Journal Entry Lines (Debit / Credit)"/>
+                <field name="receipt_move_line_ids" readonly="1">
+                    <list>
+                        <field name="move_id"/>
+                        <field name="account_id"/>
+                        <field name="name"/>
+                        <field name="debit" sum="Total Debit"/>
+                        <field name="credit" sum="Total Credit"/>
+                    </list>
+                </field>
             </xpath>
         </field>
     </record>
