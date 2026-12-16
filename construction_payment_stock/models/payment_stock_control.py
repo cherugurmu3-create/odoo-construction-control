@@ -545,6 +545,15 @@ class AccountPayment(models.Model):
 class StockPicking(models.Model):
     _inherit = "stock.picking"
 
+    def _default_user_project(self):
+        user = self.env.user
+        if "construction_project_id" in user._fields and user.construction_project_id:
+            return user.construction_project_id.id
+        emp = self.env["hr.employee"].search([("user_id", "=", user.id)], limit=1)
+        if emp and "construction_project_id" in emp._fields and emp.construction_project_id:
+            return emp.construction_project_id.id
+        return self.env["project.project"].search([], limit=1).id
+
     receipt_source_type = fields.Selection(
         [
             ("payment", "Linked from Construction Payment"),
@@ -579,12 +588,30 @@ class StockPicking(models.Model):
     )
     construction_project_id = fields.Many2one(
         "project.project",
-        string="Construction Project",
+        string="Receiving Project / Store",
         compute="_compute_from_source",
         store=True,
         readonly=False,
         recursive=True,
     )
+
+    # Practical construction store receipt fields
+    delivery_note_ref = fields.Char(string="Waybill / Delivery Note No.")
+    delivery_date = fields.Date(
+        string="Delivery Date",
+        default=fields.Date.context_today,
+    )
+    store_location_id = fields.Many2one(
+        "stock.location",
+        string="Store / Yard Location",
+        domain="[('usage', '=', 'internal')]",
+    )
+    inspection_passed = fields.Boolean(
+        string="Quality / Quantity Inspected",
+        default=True,
+    )
+    receipt_remark = fields.Text(string="Receipt Remark")
+
     payment_check_number = fields.Char(
         related="source_payment_id.check_number",
         string="Check Number",
@@ -608,7 +635,7 @@ class StockPicking(models.Model):
         readonly=True,
     )
     total_picking_value = fields.Monetary(
-        string="Total Picking Value",
+        string="Material / Receipt Amount",
         compute="_compute_total_picking_value",
         store=True,
         readonly=False,
@@ -626,6 +653,17 @@ class StockPicking(models.Model):
         store=True,
         currency_field="currency_id",
     )
+    receipt_move_id = fields.Many2one(
+        "account.move",
+        string="Receipt Stock Journal Entry",
+        readonly=True,
+        copy=False,
+    )
+    receipt_move_line_ids = fields.One2many(
+        related="receipt_move_id.line_ids",
+        string="Receipt Journal Lines",
+        readonly=True,
+    )
     currency_id = fields.Many2one(
         "res.currency",
         string="Currency",
@@ -638,8 +676,12 @@ class StockPicking(models.Model):
             if picking.receipt_source_type == "payment":
                 picking.source_transfer_picking_id = False
                 picking.source_project_id = False
+                if picking.source_payment_id and picking.source_payment_id.construction_project_id:
+                    picking.construction_project_id = picking.source_payment_id.construction_project_id
             elif picking.receipt_source_type == "project_transfer":
                 picking.source_payment_id = False
+                if not picking.construction_project_id:
+                    picking.construction_project_id = picking._default_user_project()
 
     @api.onchange("source_payment_id")
     def _onchange_source_payment_id(self):
@@ -660,8 +702,10 @@ class StockPicking(models.Model):
             src = picking.source_transfer_picking_id
             if src:
                 picking.receipt_source_type = "project_transfer"
-                if src.construction_project_id and not picking.source_project_id:
+                if src.construction_project_id:
                     picking.source_project_id = src.construction_project_id
+                if not picking.construction_project_id:
+                    picking.construction_project_id = picking._default_user_project()
                 if src.partner_id and not picking.partner_id:
                     picking.partner_id = src.partner_id
                 if src.total_picking_value and not picking.total_picking_value:
@@ -691,16 +735,20 @@ class StockPicking(models.Model):
                     picking.partner_id = picking.source_payment_id.partner_id
             elif (
                 picking.receipt_source_type == "project_transfer"
-                and picking.source_transfer_picking_id
-                and picking.source_transfer_picking_id.construction_project_id
-                and not picking.source_project_id
             ):
-                picking.source_project_id = (
-                    picking.source_transfer_picking_id.construction_project_id
-                )
+                if (
+                    picking.source_transfer_picking_id
+                    and picking.source_transfer_picking_id.construction_project_id
+                ):
+                    picking.source_project_id = (
+                        picking.source_transfer_picking_id.construction_project_id
+                    )
+                if not picking.construction_project_id:
+                    picking.construction_project_id = picking._default_user_project()
             elif (
                 picking.source_receipt_id
                 and picking.source_receipt_id.construction_project_id
+                and not picking.construction_project_id
             ):
                 picking.construction_project_id = (
                     picking.source_receipt_id.construction_project_id
@@ -709,6 +757,7 @@ class StockPicking(models.Model):
     @api.depends(
         "move_ids.line_total_value",
         "move_ids.product_uom_qty",
+        "move_ids.quantity",
         "move_ids.unit_purchase_price",
     )
     def _compute_total_picking_value(self):
@@ -738,6 +787,7 @@ class StockPicking(models.Model):
                 or picking.picking_type_code != "incoming"
                 or picking.receipt_source_type != "payment"
                 or not picking.source_payment_id
+                or picking.receipt_move_id
             ):
                 continue
 
@@ -761,7 +811,7 @@ class StockPicking(models.Model):
                 )
                 move_vals = {
                     "journal_id": journal.id,
-                    "date": fields.Date.context_today(self),
+                    "date": picking.delivery_date or fields.Date.context_today(self),
                     "ref": f"{picking.name} - {holder_label}",
                     "line_ids": [
                         (
@@ -790,6 +840,7 @@ class StockPicking(models.Model):
                 }
                 move = self.env["account.move"].create(move_vals)
                 move.action_post()
+                picking.receipt_move_id = move.id
 
     def _action_done(self):
         res = super()._action_done()
@@ -812,15 +863,28 @@ class StockMove(models.Model):
         store=True,
         currency_field="currency_id",
     )
+    line_remark = fields.Char(string="Remark")
+    expiry_date = fields.Date(string="Expire Date")
     currency_id = fields.Many2one(
         "res.currency",
         string="Currency",
         default=lambda self: self.env.company.currency_id,
     )
 
-    @api.depends("product_uom_qty", "unit_purchase_price")
+    def _effective_qty(self):
+        self.ensure_one()
+        if self.quantity:
+            return self.quantity
+        return self.product_uom_qty or 0.0
+
+    @api.onchange("product_uom_qty", "quantity", "unit_purchase_price")
+    def _onchange_line_total_value(self):
+        for move in self:
+            move._compute_line_total_value()
+
+    @api.depends("product_uom_qty", "quantity", "unit_purchase_price")
     def _compute_line_total_value(self):
         for move in self:
-            qty = move.product_uom_qty or 0.0
+            qty = move._effective_qty()
             price = move.unit_purchase_price or 0.0
             move.line_total_value = round(qty * price, 2)
