@@ -47,7 +47,6 @@ class AccountPayment(models.Model):
         readonly=False,
     )
 
-    # Employee taking check, buying items & bringing supplier invoice
     employee_id = fields.Many2one(
         "hr.employee",
         string="Employee",
@@ -63,7 +62,6 @@ class AccountPayment(models.Model):
         default=False,
     )
 
-    # Ethiopian Construction CoA defaults (can still be overridden manually if desired)
     vat_account_id = fields.Many2one(
         "account.account",
         string="VAT Account (Input VAT)",
@@ -93,9 +91,15 @@ class AccountPayment(models.Model):
         readonly=False,
     )
 
-    # Direct visibility into journal entry lines (Debit / Credit)
+    tax_move_id = fields.Many2one(
+        "account.move",
+        string="Tax & Advance Entry",
+        readonly=True,
+        copy=False,
+    )
     payment_move_line_ids = fields.One2many(
-        related="move_id.line_ids",
+        "account.move.line",
+        compute="_compute_payment_move_line_ids",
         string="Payment Journal Lines",
         readonly=True,
     )
@@ -175,6 +179,16 @@ class AccountPayment(models.Model):
         store=True,
         currency_field="currency_id",
     )
+
+    @api.depends("move_id", "move_id.line_ids", "tax_move_id", "tax_move_id.line_ids")
+    def _compute_payment_move_line_ids(self):
+        for payment in self:
+            lines = self.env["account.move.line"]
+            if payment.move_id:
+                lines |= payment.move_id.line_ids
+            if payment.tax_move_id:
+                lines |= payment.tax_move_id.line_ids
+            payment.payment_move_line_ids = lines
 
     def _find_default_account(
         self, codes=None, keywords=None, account_types=None, fallback=None
@@ -360,14 +374,13 @@ class AccountPayment(models.Model):
 
     def _apply_construction_tax_journal_lines(self):
         """
-        Standard double-entry split on payment posting:
-        - Bank credit line stays at Gross Check Amount (credit)
-        - VAT Account is Debited for VAT Amount (debit)
-        - Withholding Tax Payable is Credited for WHT Amount (credit)
-        - Advance / Receivable line is Debited so Total Debit == Total Credit
+        Posts a balanced companion journal entry for VAT (Debit) and Withholding Tax (Credit),
+        balancing against the Advance / Receivable account so Total Debit == Total Credit
+        without modifying readonly lines on the posted payment move.
         """
+        AccountMove = self.env["account.move"]
         for payment in self:
-            if not payment.is_construction_material or not payment.move_id:
+            if not payment.is_construction_material or payment.tax_move_id:
                 continue
 
             payment._compute_default_accounts()
@@ -377,60 +390,18 @@ class AccountPayment(models.Model):
             if not vat and not wht:
                 continue
 
-            move = payment.move_id
-            # Find the non-liquidity / advance / partner line (normally debited)
-            bank_accounts = set(
-                payment.journal_id.outbound_payment_method_line_ids.mapped(
-                    "payment_account_id.id"
-                )
-            )
-            if payment.journal_id.default_account_id:
-                bank_accounts.add(payment.journal_id.default_account_id.id)
-
-            offset_lines = move.line_ids.filtered(
-                lambda l: l.account_id.id not in bank_accounts
-                and l.account_id.account_type != "asset_cash"
-            )
-            if not offset_lines:
+            vat_acc = payment.vat_account_id
+            wht_acc = payment.wht_account_id
+            adv_acc = payment.employee_advance_account_id or vat_acc or wht_acc
+            if not adv_acc:
                 continue
 
-            base_line = offset_lines[0]
-            vat_acc = payment.vat_account_id or base_line.account_id
-            wht_acc = payment.wht_account_id or base_line.account_id
-
-            existing_tax_lines = move.line_ids.filtered(
-                lambda l: l.id != base_line.id
-                and l.account_id.id in (vat_acc.id, wht_acc.id)
-                and "Check" in (l.name or "")
-            )
-            if existing_tax_lines:
-                continue
-
-            # Total credits = bank_credit + wht; Total debits must equal that:
-            # new_base_debit + vat == bank_credit + wht  =>  new_base_debit = bank_credit + wht - vat
-            bank_credit = round(
-                sum(
-                    move.line_ids.filtered(
-                        lambda l: l.id != base_line.id
-                    ).mapped("credit")
-                ),
-                2,
-            )
-            if bank_credit <= 0:
-                bank_credit = round(payment.amount or base_line.debit or 0.0, 2)
-
-            new_base_debit = round(bank_credit + wht - vat, 2)
-            if new_base_debit < 0:
-                raise UserError(
-                    "VAT exceeds the check amount. Please check the VAT rate and amount."
-                )
-
-            commands = [(1, base_line.id, {"debit": new_base_debit, "credit": 0.0})]
-            partner_id = payment.partner_id.id or base_line.partner_id.id
+            partner_id = payment.partner_id.id
             ref_label = payment.check_number or payment.name or "Check"
+            line_commands = []
 
-            if vat:
-                commands.append(
+            if vat and vat_acc:
+                line_commands.append(
                     (
                         0,
                         0,
@@ -444,8 +415,8 @@ class AccountPayment(models.Model):
                     )
                 )
 
-            if wht:
-                commands.append(
+            if wht and wht_acc:
+                line_commands.append(
                     (
                         0,
                         0,
@@ -459,9 +430,48 @@ class AccountPayment(models.Model):
                     )
                 )
 
-            move.with_context(skip_account_move_synchronization=True).write(
-                {"line_ids": commands}
-            )
+            # Balance net difference (vat debit vs wht credit) on advance/receivable account
+            diff = round(vat - wht, 2)
+            if diff > 0:
+                line_commands.append(
+                    (
+                        0,
+                        0,
+                        {
+                            "name": f"Net Advance Tax Offset - {ref_label}",
+                            "account_id": adv_acc.id,
+                            "partner_id": partner_id,
+                            "debit": 0.0,
+                            "credit": diff,
+                        },
+                    )
+                )
+            elif diff < 0:
+                line_commands.append(
+                    (
+                        0,
+                        0,
+                        {
+                            "name": f"Net Advance WHT Offset - {ref_label}",
+                            "account_id": adv_acc.id,
+                            "partner_id": partner_id,
+                            "debit": abs(diff),
+                            "credit": 0.0,
+                        },
+                    )
+                )
+
+            if len(line_commands) >= 2:
+                tax_move = AccountMove.create(
+                    {
+                        "journal_id": payment.journal_id.id,
+                        "date": payment.date or fields.Date.context_today(self),
+                        "ref": f"Tax Split - {ref_label}",
+                        "line_ids": line_commands,
+                    }
+                )
+                tax_move.action_post()
+                payment.tax_move_id = tax_move.id
 
     def action_mark_as_paid(self):
         for payment in self:
