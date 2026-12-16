@@ -74,13 +74,23 @@
                                 <field name="unspent_check_balance" readonly="1"/>
                             </group>
                         </group>
-                        <group string="Journal Accounts (Auto-Defaulted &amp; Posted)">
+                        <group string="Journal Accounts (Ethiopian CoA Defaults)">
                             <field name="vat_account_id"/>
                             <field name="wht_account_id"/>
                             <field name="stock_debit_account_id"/>
                             <field name="employee_advance_account_id"/>
                         </group>
-                        <separator string="Payment Journal Lines (Debit / Credit)"/>
+                        <separator string="Tax &amp; Advance Split Lines (Debit / Credit)"/>
+                        <field name="tax_move_line_ids" readonly="1">
+                            <list>
+                                <field name="move_id"/>
+                                <field name="account_id"/>
+                                <field name="name"/>
+                                <field name="debit" sum="Total Debit"/>
+                                <field name="credit" sum="Total Credit"/>
+                            </list>
+                        </field>
+                        <separator string="Base Payment Journal Lines (Debit / Credit)"/>
                         <field name="payment_move_line_ids" readonly="1">
                             <list>
                                 <field name="move_id"/>
