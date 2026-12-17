@@ -103,6 +103,17 @@ class AccountPayment(models.Model):
         readonly=False,
     )
 
+    wht_move_id = fields.Many2one(
+        "account.move",
+        string="Withholding Tax Journal Entry",
+        readonly=True,
+        copy=False,
+    )
+    wht_move_line_ids = fields.One2many(
+        related="wht_move_id.line_ids",
+        string="Withholding Tax Journal Lines",
+        readonly=True,
+    )
     payment_move_line_ids = fields.One2many(
         related="move_id.line_ids",
         string="Payment Journal Lines",
@@ -138,7 +149,6 @@ class AccountPayment(models.Model):
         default=False,
     )
 
-    # Full check amount given to supplier/employee unless deduct_wht_from_payment is enabled
     disbursed_check_amount = fields.Monetary(
         string="Amount Given to Supplier / Employee",
         compute="_compute_withholding_and_balances",
@@ -388,6 +398,62 @@ class AccountPayment(models.Model):
                 else 0.0
             )
 
+    def _post_withholding_journal_entry(self):
+        """
+        Posts a balanced companion Withholding Tax journal entry when withholding_amount > 0,
+        without mutating Odoo 19's readonly payment move lines.
+        """
+        AccountMove = self.env["account.move"]
+        for payment in self:
+            if not payment.is_construction_material or payment.wht_move_id:
+                continue
+
+            payment._compute_default_accounts()
+            payment._compute_withholding_and_balances()
+            wht = round(payment.withholding_amount or 0.0, 2)
+            if wht <= 0:
+                continue
+
+            wht_acc = payment.wht_account_id
+            debit_acc = payment.employee_advance_account_id or payment.stock_debit_account_id
+            if not wht_acc or not debit_acc or not payment.journal_id:
+                continue
+
+            ref_label = payment.check_number or payment.name or "Payment"
+            wht_move = AccountMove.create(
+                {
+                    "journal_id": payment.journal_id.id,
+                    "date": payment.date or fields.Date.context_today(self),
+                    "ref": f"WHT - {ref_label}",
+                    "line_ids": [
+                        (
+                            0,
+                            0,
+                            {
+                                "name": f"Withholding Tax Clearing ({payment.wht_rate}) - {ref_label}",
+                                "account_id": debit_acc.id,
+                                "partner_id": payment.partner_id.id,
+                                "debit": wht,
+                                "credit": 0.0,
+                            },
+                        ),
+                        (
+                            0,
+                            0,
+                            {
+                                "name": f"Withholding Tax Payable ({payment.wht_rate}) - {ref_label}",
+                                "account_id": wht_acc.id,
+                                "partner_id": payment.partner_id.id,
+                                "debit": 0.0,
+                                "credit": wht,
+                            },
+                        ),
+                    ],
+                }
+            )
+            wht_move.action_post()
+            payment.wht_move_id = wht_move.id
+
     def action_mark_as_paid(self):
         for payment in self:
             if not payment.move_id or payment.move_id.state != "posted":
@@ -464,7 +530,9 @@ class AccountPayment(models.Model):
 
     def action_post(self):
         self._check_employee_required_when_received_by_employee()
-        return super().action_post()
+        res = super().action_post()
+        self._post_withholding_journal_entry()
+        return res
 
 
 class StockPicking(models.Model):
@@ -699,6 +767,7 @@ class StockPicking(models.Model):
                     )
                 if not picking.construction_project_id:
                     picking.construction_project_id = picking._default_user_project()
+            picking._compute_receipt_totals()
 
     @api.onchange("source_payment_id")
     def _onchange_source_payment_id(self):
@@ -712,6 +781,7 @@ class StockPicking(models.Model):
                     picking.construction_project_id = payment.construction_project_id
                 if not picking.subtotal_before_vat and payment.unspent_check_balance:
                     picking.subtotal_before_vat = payment.unspent_check_balance
+            picking._compute_receipt_totals()
 
     @api.onchange("source_transfer_picking_id")
     def _onchange_source_transfer_picking_id(self):
@@ -725,8 +795,14 @@ class StockPicking(models.Model):
                     picking.construction_project_id = picking._default_user_project()
                 if src.partner_id and not picking.partner_id:
                     picking.partner_id = src.partner_id
-                if src.grand_total_value and not picking.subtotal_before_vat:
-                    picking.subtotal_before_vat = src.grand_total_value
+                if src.subtotal_before_vat and not picking.subtotal_before_vat:
+                    picking.subtotal_before_vat = src.subtotal_before_vat
+            picking._compute_receipt_totals()
+
+    @api.onchange("receipt_vat_rate", "subtotal_before_vat", "move_ids")
+    def _onchange_receipt_vat_and_subtotal(self):
+        for picking in self:
+            picking._compute_receipt_totals()
 
     @api.depends(
         "receipt_source_type",
@@ -775,6 +851,7 @@ class StockPicking(models.Model):
         "move_ids.quantity",
         "move_ids.unit_purchase_price",
         "receipt_vat_rate",
+        "subtotal_before_vat",
     )
     def _compute_receipt_totals(self):
         for picking in self:
