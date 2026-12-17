@@ -62,6 +62,7 @@ class AccountPayment(models.Model):
         default=False,
     )
 
+    # Ethiopian Construction CoA defaults
     vat_account_id = fields.Many2one(
         "account.account",
         string="VAT Account (Input VAT)",
@@ -91,23 +92,13 @@ class AccountPayment(models.Model):
         readonly=False,
     )
 
-    tax_move_id = fields.Many2one(
-        "account.move",
-        string="Tax & Advance Entry",
-        readonly=True,
-        copy=False,
-    )
-    tax_move_line_ids = fields.One2many(
-        related="tax_move_id.line_ids",
-        string="Tax & Advance Split Lines",
-        readonly=True,
-    )
     payment_move_line_ids = fields.One2many(
         related="move_id.line_ids",
-        string="Base Payment Journal Lines",
+        string="Payment Journal Lines",
         readonly=True,
     )
 
+    # Kept for optional reference/reporting; NO tax is deducted from payment amount given to supplier/employee
     vat_rate = fields.Selection(
         [
             ("0", "No VAT (0%)"),
@@ -124,24 +115,19 @@ class AccountPayment(models.Model):
             ("3_services", "Services (>= 10,000)"),
             ("30_notins", "No TIN / Non-Registered (30%)"),
         ],
-        string="Withholding Type",
-        default="3_goods",
+        string="Withholding Type (Info Only)",
+        default="0",
     )
 
-    vat_amount = fields.Monetary(
-        string="VAT Amount",
-        compute="_compute_ethiopian_taxes",
-        store=True,
-        currency_field="currency_id",
-    )
-    withholding_amount = fields.Monetary(
-        string="Withholding Tax",
-        compute="_compute_ethiopian_taxes",
+    # Full check amount given to supplier/employee with zero tax deduction at payment time
+    disbursed_check_amount = fields.Monetary(
+        string="Amount Given to Supplier / Employee",
+        compute="_compute_store_balances",
         store=True,
         currency_field="currency_id",
     )
     net_material_advance = fields.Monetary(
-        string="Net Material / Stock Advance",
+        string="Material / Check Budget",
         compute="_compute_store_balances",
         store=True,
         currency_field="currency_id",
@@ -166,7 +152,7 @@ class AccountPayment(models.Model):
         currency_field="currency_id",
     )
     total_issued_value = fields.Monetary(
-        string="Total Issued to Site Value",
+        string="Total Issued / Transferred Value",
         compute="_compute_store_balances",
         store=True,
         currency_field="currency_id",
@@ -297,64 +283,37 @@ class AccountPayment(models.Model):
                         "optional ET prefix, or branch suffix like -14."
                     )
 
-    @api.depends("amount", "vat_rate", "wht_rate", "is_construction_material")
-    def _compute_ethiopian_taxes(self):
-        for payment in self:
-            if not payment.is_construction_material or not payment.amount:
-                payment.vat_amount = 0.0
-                payment.withholding_amount = 0.0
-                continue
-
-            gross = payment.amount or 0.0
-            vat_pct = float(payment.vat_rate or 0) / 100.0
-            payment.vat_amount = round(gross * vat_pct, 2)
-
-            wht_type = payment.wht_rate or "0"
-            if wht_type == "3_goods" and gross > 20000.0:
-                payment.withholding_amount = round(gross * 0.03, 2)
-            elif wht_type == "2_goods" and gross > 20000.0:
-                payment.withholding_amount = round(gross * 0.02, 2)
-            elif wht_type == "3_services" and gross >= 10000.0:
-                payment.withholding_amount = round(gross * 0.03, 2)
-            elif wht_type == "30_notins":
-                payment.withholding_amount = round(gross * 0.30, 2)
-            else:
-                payment.withholding_amount = 0.0
-
     @api.depends(
         "amount",
-        "vat_amount",
-        "withholding_amount",
         "is_construction_material",
         "is_received_by_employee",
         "receipt_ids.state",
         "receipt_ids.picking_type_code",
-        "receipt_ids.total_picking_value",
+        "receipt_ids.grand_total_value",
         "receipt_ids.issued_value",
+        "receipt_ids.transferred_out_value",
         "receipt_ids.remaining_balance_value",
     )
     def _compute_store_balances(self):
         for payment in self:
-            gross = payment.amount or 0.0
-            vat = payment.vat_amount or 0.0
-            wht = payment.withholding_amount or 0.0
-            net_advance = (
-                max(gross - vat - wht, 0.0)
-                if payment.is_construction_material
-                else gross
-            )
-
+            # Full check amount given to supplier/employee with NO tax deduction at payment time
+            gross = round(payment.amount or 0.0, 2)
             done_receipts = payment.receipt_ids.filtered(
                 lambda p: p.state == "done" and p.picking_type_code == "incoming"
             )
-            received_val = sum(done_receipts.mapped("total_picking_value"))
-            issued_val = sum(done_receipts.mapped("issued_value"))
-            remaining_store = max(received_val - issued_val, 0.0)
-            unspent_advance = max(net_advance - received_val, 0.0)
+            received_val = round(sum(done_receipts.mapped("grand_total_value")), 2)
+            issued_val = round(sum(done_receipts.mapped("issued_value")), 2)
+            transferred_out_val = round(
+                sum(done_receipts.mapped("transferred_out_value")), 2
+            )
+            total_out = round(issued_val + transferred_out_val, 2)
+            remaining_store = max(round(received_val - total_out, 2), 0.0)
+            unspent_advance = max(round(gross - received_val, 2), 0.0)
 
-            payment.net_material_advance = net_advance
+            payment.disbursed_check_amount = gross
+            payment.net_material_advance = gross
             payment.total_received_value = received_val
-            payment.total_issued_value = issued_val
+            payment.total_issued_value = total_out
             payment.remaining_store_value = remaining_store
             payment.unspent_check_balance = unspent_advance
             payment.employee_advance_balance = (
@@ -365,101 +324,6 @@ class AccountPayment(models.Model):
                 )
                 else 0.0
             )
-
-    def _apply_construction_tax_journal_lines(self):
-        AccountMove = self.env["account.move"]
-        for payment in self:
-            if not payment.is_construction_material or payment.tax_move_id:
-                continue
-
-            payment._compute_default_accounts()
-
-            vat = round(payment.vat_amount or 0.0, 2)
-            wht = round(payment.withholding_amount or 0.0, 2)
-            if not vat and not wht:
-                continue
-
-            vat_acc = payment.vat_account_id
-            wht_acc = payment.wht_account_id
-            adv_acc = payment.employee_advance_account_id
-            if not adv_acc:
-                continue
-
-            partner_id = payment.partner_id.id
-            ref_label = payment.check_number or payment.name or "Check"
-            line_commands = []
-
-            if vat and vat_acc:
-                line_commands.append(
-                    (
-                        0,
-                        0,
-                        {
-                            "name": f"Input VAT ({payment.vat_rate}%) - {ref_label}",
-                            "account_id": vat_acc.id,
-                            "partner_id": partner_id,
-                            "debit": vat,
-                            "credit": 0.0,
-                        },
-                    )
-                )
-
-            if wht and wht_acc:
-                line_commands.append(
-                    (
-                        0,
-                        0,
-                        {
-                            "name": f"WHT Payable ({payment.wht_rate}) - {ref_label}",
-                            "account_id": wht_acc.id,
-                            "partner_id": partner_id,
-                            "debit": 0.0,
-                            "credit": wht,
-                        },
-                    )
-                )
-
-            diff = round(vat - wht, 2)
-            if diff > 0:
-                line_commands.append(
-                    (
-                        0,
-                        0,
-                        {
-                            "name": f"Advance / Receivable Tax Offset - {ref_label}",
-                            "account_id": adv_acc.id,
-                            "partner_id": partner_id,
-                            "debit": 0.0,
-                            "credit": diff,
-                        },
-                    )
-                )
-            elif diff < 0:
-                line_commands.append(
-                    (
-                        0,
-                        0,
-                        {
-                            "name": f"Advance / Receivable WHT Offset - {ref_label}",
-                            "account_id": adv_acc.id,
-                            "partner_id": partner_id,
-                            "debit": abs(diff),
-                            "credit": 0.0,
-                        },
-                    )
-                )
-
-            if len(line_commands) >= 2:
-                tax_move = AccountMove.create(
-                    {
-                        "journal_id": payment.journal_id.id,
-                        "date": payment.date or fields.Date.context_today(self),
-                        "ref": f"Tax Split - {ref_label}",
-                        "line_ids": line_commands,
-                    }
-                )
-                tax_move.action_post()
-                payment.tax_move_id = tax_move.id
 
     def action_mark_as_paid(self):
         for payment in self:
@@ -537,9 +401,7 @@ class AccountPayment(models.Model):
 
     def action_post(self):
         self._check_employee_required_when_received_by_employee()
-        res = super().action_post()
-        self._apply_construction_tax_journal_lines()
-        return res
+        return super().action_post()
 
 
 class StockPicking(models.Model):
@@ -567,14 +429,15 @@ class StockPicking(models.Model):
         string="Source Payment",
         domain="[('is_construction_material', '=', True)]",
     )
+    # Source receipt or transfer picking from which items are transferred
     source_transfer_picking_id = fields.Many2one(
         "stock.picking",
-        string="Transfer Source Picking",
+        string="Transferred From Receipt / Picking",
         domain="[('state', '=', 'done'), ('id', '!=', id)]",
     )
     source_project_id = fields.Many2one(
         "project.project",
-        string="Transferred From Project",
+        string="Sender Project (Credited)",
     )
     source_receipt_id = fields.Many2one(
         "stock.picking",
@@ -586,9 +449,14 @@ class StockPicking(models.Model):
         "source_receipt_id",
         string="Site Issues",
     )
+    child_transfer_ids = fields.One2many(
+        "stock.picking",
+        "source_transfer_picking_id",
+        string="Project Transfers Out",
+    )
     construction_project_id = fields.Many2one(
         "project.project",
-        string="Receiving Project / Store",
+        string="Receiver Project / Store (Debited)",
         compute="_compute_from_source",
         store=True,
         readonly=False,
@@ -612,6 +480,7 @@ class StockPicking(models.Model):
     )
     receipt_remark = fields.Text(string="Receipt Remark")
 
+    # Payment info pulled automatically when linked from payment
     payment_check_number = fields.Char(
         related="source_payment_id.check_number",
         string="Check Number",
@@ -622,9 +491,9 @@ class StockPicking(models.Model):
         string="Supplier TIN",
         readonly=True,
     )
-    payment_net_advance = fields.Monetary(
-        related="source_payment_id.net_material_advance",
-        string="Payment Net Material Advance",
+    payment_disbursed_amount = fields.Monetary(
+        related="source_payment_id.disbursed_check_amount",
+        string="Check Amount Given",
         currency_field="currency_id",
         readonly=True,
     )
@@ -634,11 +503,53 @@ class StockPicking(models.Model):
         currency_field="currency_id",
         readonly=True,
     )
-    total_picking_value = fields.Monetary(
-        string="Material / Receipt Amount",
-        compute="_compute_total_picking_value",
+
+    # VAT & Totals classified at receipt time
+    receipt_vat_rate = fields.Selection(
+        [
+            ("0", "No VAT (0%)"),
+            ("15", "VAT 15%"),
+        ],
+        string="VAT Rate",
+        default="15",
+    )
+    subtotal_before_vat = fields.Monetary(
+        string="Subtotal (Before VAT)",
+        compute="_compute_receipt_totals",
         store=True,
         readonly=False,
+        currency_field="currency_id",
+    )
+    receipt_vat_amount = fields.Monetary(
+        string="VAT Amount",
+        compute="_compute_receipt_totals",
+        store=True,
+        readonly=False,
+        currency_field="currency_id",
+    )
+    grand_total_value = fields.Monetary(
+        string="Grand Total (With VAT)",
+        compute="_compute_receipt_totals",
+        store=True,
+        readonly=False,
+        currency_field="currency_id",
+    )
+    total_picking_value = fields.Monetary(
+        string="Material / Receipt Amount",
+        related="grand_total_value",
+        store=True,
+        readonly=False,
+        currency_field="currency_id",
+    )
+    total_transferred_qty = fields.Float(
+        string="Total Item QTY",
+        compute="_compute_total_transferred_qty",
+        store=True,
+    )
+    transferred_out_value = fields.Monetary(
+        string="Transferred Out Value",
+        compute="_compute_issue_balance",
+        store=True,
         currency_field="currency_id",
     )
     issued_value = fields.Monetary(
@@ -655,13 +566,13 @@ class StockPicking(models.Model):
     )
     receipt_move_id = fields.Many2one(
         "account.move",
-        string="Receipt Stock Journal Entry",
+        string="Receipt / Transfer Journal Entry",
         readonly=True,
         copy=False,
     )
     receipt_move_line_ids = fields.One2many(
         related="receipt_move_id.line_ids",
-        string="Receipt Journal Lines",
+        string="Receipt / Transfer Journal Lines",
         readonly=True,
     )
     currency_id = fields.Many2one(
@@ -676,10 +587,22 @@ class StockPicking(models.Model):
             if picking.receipt_source_type == "payment":
                 picking.source_transfer_picking_id = False
                 picking.source_project_id = False
-                if picking.source_payment_id and picking.source_payment_id.construction_project_id:
-                    picking.construction_project_id = picking.source_payment_id.construction_project_id
+                if (
+                    picking.source_payment_id
+                    and picking.source_payment_id.construction_project_id
+                ):
+                    picking.construction_project_id = (
+                        picking.source_payment_id.construction_project_id
+                    )
             elif picking.receipt_source_type == "project_transfer":
                 picking.source_payment_id = False
+                if (
+                    picking.source_transfer_picking_id
+                    and picking.source_transfer_picking_id.construction_project_id
+                ):
+                    picking.source_project_id = (
+                        picking.source_transfer_picking_id.construction_project_id
+                    )
                 if not picking.construction_project_id:
                     picking.construction_project_id = picking._default_user_project()
 
@@ -693,8 +616,8 @@ class StockPicking(models.Model):
                     picking.partner_id = payment.partner_id
                 if payment.construction_project_id:
                     picking.construction_project_id = payment.construction_project_id
-                if not picking.total_picking_value and payment.unspent_check_balance:
-                    picking.total_picking_value = payment.unspent_check_balance
+                if not picking.subtotal_before_vat and payment.unspent_check_balance:
+                    picking.subtotal_before_vat = payment.unspent_check_balance
 
     @api.onchange("source_transfer_picking_id")
     def _onchange_source_transfer_picking_id(self):
@@ -708,8 +631,8 @@ class StockPicking(models.Model):
                     picking.construction_project_id = picking._default_user_project()
                 if src.partner_id and not picking.partner_id:
                     picking.partner_id = src.partner_id
-                if src.total_picking_value and not picking.total_picking_value:
-                    picking.total_picking_value = src.total_picking_value
+                if src.grand_total_value and not picking.subtotal_before_vat:
+                    picking.subtotal_before_vat = src.grand_total_value
 
     @api.depends(
         "receipt_source_type",
@@ -733,9 +656,7 @@ class StockPicking(models.Model):
                     )
                 if picking.source_payment_id.partner_id and not picking.partner_id:
                     picking.partner_id = picking.source_payment_id.partner_id
-            elif (
-                picking.receipt_source_type == "project_transfer"
-            ):
+            elif picking.receipt_source_type == "project_transfer":
                 if (
                     picking.source_transfer_picking_id
                     and picking.source_transfer_picking_id.construction_project_id
@@ -759,94 +680,199 @@ class StockPicking(models.Model):
         "move_ids.product_uom_qty",
         "move_ids.quantity",
         "move_ids.unit_purchase_price",
+        "receipt_vat_rate",
     )
-    def _compute_total_picking_value(self):
+    def _compute_receipt_totals(self):
         for picking in self:
-            moves_val = sum(picking.move_ids.mapped("line_total_value"))
-            if moves_val:
-                picking.total_picking_value = moves_val
+            moves_subtotal = round(sum(picking.move_ids.mapped("line_total_value")), 2)
+            subtotal = moves_subtotal if moves_subtotal else round(picking.subtotal_before_vat or 0.0, 2)
+            vat_pct = float(picking.receipt_vat_rate or 0) / 100.0
+            vat_amt = round(subtotal * vat_pct, 2)
+            grand_tot = round(subtotal + vat_amt, 2)
+            picking.subtotal_before_vat = subtotal
+            picking.receipt_vat_amount = vat_amt
+            picking.grand_total_value = grand_tot
+
+    @api.depends("move_ids.product_uom_qty", "move_ids.quantity")
+    def _compute_total_transferred_qty(self):
+        for picking in self:
+            picking.total_transferred_qty = sum(
+                m._effective_qty() for m in picking.move_ids
+            )
 
     @api.depends(
-        "total_picking_value",
+        "grand_total_value",
         "child_issue_ids.state",
-        "child_issue_ids.total_picking_value",
+        "child_issue_ids.grand_total_value",
+        "child_transfer_ids.state",
+        "child_transfer_ids.grand_total_value",
     )
     def _compute_issue_balance(self):
         for picking in self:
             done_issues = picking.child_issue_ids.filtered(lambda p: p.state == "done")
-            issued = sum(done_issues.mapped("total_picking_value"))
+            done_transfers = picking.child_transfer_ids.filtered(
+                lambda p: p.state == "done"
+            )
+            issued = round(sum(done_issues.mapped("grand_total_value")), 2)
+            transferred = round(sum(done_transfers.mapped("grand_total_value")), 2)
             picking.issued_value = issued
+            picking.transferred_out_value = transferred
             picking.remaining_balance_value = max(
-                (picking.total_picking_value or 0.0) - issued, 0.0
+                round((picking.grand_total_value or 0.0) - issued - transferred, 2),
+                0.0,
             )
 
-    def _post_receipt_stock_debit_move(self):
+    def _post_receipt_or_transfer_move(self):
         for picking in self:
-            if (
-                picking.state != "done"
-                or picking.picking_type_code != "incoming"
-                or picking.receipt_source_type != "payment"
-                or not picking.source_payment_id
-                or picking.receipt_move_id
-            ):
+            if picking.state != "done" or picking.receipt_move_id:
                 continue
 
-            payment = picking.source_payment_id
-            if not payment.is_construction_material:
-                continue
-
-            amount = round(picking.total_picking_value or 0.0, 2)
+            amount = round(picking.grand_total_value or 0.0, 2)
             if amount <= 0:
                 continue
 
-            payment._compute_default_accounts()
-            stock_acc = payment.stock_debit_account_id
-            adv_acc = payment.employee_advance_account_id
-            journal = payment.journal_id
-            if stock_acc and adv_acc and journal:
-                holder_label = (
-                    payment.employee_id.name
-                    if (payment.is_received_by_employee and payment.employee_id)
-                    else (payment.partner_id.name or "Supplier")
+            qty_total = picking.total_transferred_qty or 0.0
+            qty_label = f" ({qty_total:g} QTY)" if qty_total else ""
+
+            if (
+                picking.receipt_source_type == "payment"
+                and picking.picking_type_code == "incoming"
+                and picking.source_payment_id
+            ):
+                payment = picking.source_payment_id
+                if not payment.is_construction_material:
+                    continue
+                payment._compute_default_accounts()
+                stock_acc = payment.stock_debit_account_id
+                adv_acc = payment.employee_advance_account_id
+                journal = payment.journal_id
+                if stock_acc and adv_acc and journal:
+                    holder_label = (
+                        payment.employee_id.name
+                        if (payment.is_received_by_employee and payment.employee_id)
+                        else (payment.partner_id.name or "Supplier")
+                    )
+                    proj_label = (
+                        picking.construction_project_id.name
+                        if picking.construction_project_id
+                        else "Store"
+                    )
+                    move = self.env["account.move"].create(
+                        {
+                            "journal_id": journal.id,
+                            "date": picking.delivery_date or fields.Date.context_today(self),
+                            "ref": f"{picking.name} - {proj_label}",
+                            "line_ids": [
+                                (
+                                    0,
+                                    0,
+                                    {
+                                        "name": f"Stock Receipt Debit - {proj_label}{qty_label} ({picking.name})",
+                                        "account_id": stock_acc.id,
+                                        "partner_id": payment.partner_id.id,
+                                        "debit": amount,
+                                        "credit": 0.0,
+                                    },
+                                ),
+                                (
+                                    0,
+                                    0,
+                                    {
+                                        "name": f"Advance / Balance Settlement - {holder_label} ({picking.name})",
+                                        "account_id": adv_acc.id,
+                                        "partner_id": payment.partner_id.id,
+                                        "debit": 0.0,
+                                        "credit": amount,
+                                    },
+                                ),
+                            ],
+                        }
+                    )
+                    move.action_post()
+                    picking.receipt_move_id = move.id
+
+            elif picking.receipt_source_type == "project_transfer":
+                src_payment = (
+                    picking.source_transfer_picking_id.source_payment_id
+                    if picking.source_transfer_picking_id
+                    else False
                 )
-                move_vals = {
-                    "journal_id": journal.id,
-                    "date": picking.delivery_date or fields.Date.context_today(self),
-                    "ref": f"{picking.name} - {holder_label}",
-                    "line_ids": [
-                        (
-                            0,
-                            0,
-                            {
-                                "name": f"Stock Receipt Debit ({picking.name})",
-                                "account_id": stock_acc.id,
-                                "partner_id": payment.partner_id.id,
-                                "debit": amount,
-                                "credit": 0.0,
-                            },
-                        ),
-                        (
-                            0,
-                            0,
-                            {
-                                "name": f"Advance / Balance Settlement ({holder_label})",
-                                "account_id": adv_acc.id,
-                                "partner_id": payment.partner_id.id,
-                                "debit": 0.0,
-                                "credit": amount,
-                            },
-                        ),
-                    ],
-                }
-                move = self.env["account.move"].create(move_vals)
-                move.action_post()
-                picking.receipt_move_id = move.id
+                sender_proj = (
+                    picking.source_project_id
+                    or (
+                        picking.source_transfer_picking_id.construction_project_id
+                        if picking.source_transfer_picking_id
+                        else False
+                    )
+                )
+                receiver_proj = picking.construction_project_id
+                sender_label = sender_proj.name if sender_proj else "Sender Project"
+                receiver_label = receiver_proj.name if receiver_proj else "Receiver Project"
+
+                # Receiver project is DEBITED; Sender project is CREDITED by transferred item amount & QTY
+                receiver_acc = (
+                    src_payment.stock_debit_account_id
+                    if src_payment and src_payment.stock_debit_account_id
+                    else self.env["account.payment"]._find_default_account(
+                        codes=["1411", "1030", "1105"],
+                        keywords=["construction material", "material", "inventory", "stock"],
+                        account_types=["asset_current", "expense"],
+                    )
+                )
+                sender_acc = (
+                    src_payment.employee_advance_account_id
+                    if src_payment and src_payment.employee_advance_account_id
+                    else receiver_acc
+                )
+                journal = (
+                    src_payment.journal_id
+                    if src_payment and src_payment.journal_id
+                    else self.env["account.journal"].search(
+                        [("type", "in", ("general", "bank", "cash"))], limit=1
+                    )
+                )
+                if receiver_acc and sender_acc and journal:
+                    move = self.env["account.move"].create(
+                        {
+                            "journal_id": journal.id,
+                            "date": picking.delivery_date or fields.Date.context_today(self),
+                            "ref": f"Transfer {picking.name}: {sender_label} -> {receiver_label}",
+                            "line_ids": [
+                                (
+                                    0,
+                                    0,
+                                    {
+                                        "name": f"Transfer Debit to {receiver_label}{qty_label} (From {sender_label})",
+                                        "account_id": receiver_acc.id,
+                                        "partner_id": picking.partner_id.id,
+                                        "debit": amount,
+                                        "credit": 0.0,
+                                    },
+                                ),
+                                (
+                                    0,
+                                    0,
+                                    {
+                                        "name": f"Transfer Credit from {sender_label}{qty_label} (To {receiver_label})",
+                                        "account_id": sender_acc.id,
+                                        "partner_id": picking.partner_id.id,
+                                        "debit": 0.0,
+                                        "credit": amount,
+                                    },
+                                ),
+                            ],
+                        }
+                    )
+                    move.action_post()
+                    picking.receipt_move_id = move.id
 
     def _action_done(self):
         res = super()._action_done()
-        self._compute_total_picking_value()
+        self._compute_receipt_totals()
+        self._compute_total_transferred_qty()
         self.mapped("source_payment_id")._compute_store_balances()
-        self._post_receipt_stock_debit_move()
+        self.mapped("source_transfer_picking_id")._compute_issue_balance()
+        self._post_receipt_or_transfer_move()
         return res
 
 
@@ -854,11 +880,11 @@ class StockMove(models.Model):
     _inherit = "stock.move"
 
     unit_purchase_price = fields.Monetary(
-        string="Unit Purchase Price",
+        string="Unit Price (Before VAT)",
         currency_field="currency_id",
     )
     line_total_value = fields.Monetary(
-        string="Line Total Value",
+        string="Line Subtotal",
         compute="_compute_line_total_value",
         store=True,
         currency_field="currency_id",
