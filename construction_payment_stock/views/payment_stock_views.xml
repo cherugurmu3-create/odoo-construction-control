@@ -136,16 +136,18 @@
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
-            <!-- Add QTY, Unit Price, Line Subtotal, Remark, optional Expire Date & selectable UoM -->
+            <!-- Make product_uom explicitly interactive/editable and keep QTY, Unit Price, Subtotal, Remark & Expire Date -->
+            <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom']" position="attributes">
+                <attribute name="readonly">0</attribute>
+                <attribute name="widget">many2one</attribute>
+                <attribute name="options">{'no_create': True}</attribute>
+            </xpath>
             <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom_qty']" position="after">
                 <field name="quantity" string="QTY"/>
                 <field name="unit_purchase_price"/>
                 <field name="line_total_value" readonly="1" sum="Subtotal"/>
                 <field name="line_remark" string="Remark"/>
                 <field name="expiry_date" string="Expire Date (Optional)"/>
-            </xpath>
-            <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom']" position="attributes">
-                <attribute name="readonly">0</attribute>
             </xpath>
 
             <xpath expr="//sheet" position="inside">
