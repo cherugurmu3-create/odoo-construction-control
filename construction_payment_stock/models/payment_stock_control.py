@@ -203,6 +203,40 @@ class AccountPayment(models.Model):
         compute="_compute_withholding_and_balances",
         store=True,
     )
+    is_locked_by_receipt = fields.Boolean(
+        string="Locked by Linked Receipt",
+        compute="_compute_lock_status",
+    )
+
+    @api.depends("receipt_ids", "receipt_ids.state")
+    def _compute_lock_status(self):
+        for payment in self:
+            active_links = payment.receipt_ids.filtered(lambda p: p.state != "cancel")
+            payment.is_locked_by_receipt = bool(active_links)
+
+    def write(self, vals):
+        protected_fields = {
+            "amount",
+            "wht_rate",
+            "deduct_wht_from_payment",
+            "partner_id",
+            "construction_project_id",
+            "is_construction_material",
+        }
+        if protected_fields.intersection(vals.keys()) and not self.env.context.get(
+            "allow_linked_record_edit"
+        ):
+            for payment in self:
+                active_links = payment.receipt_ids.filtered(
+                    lambda p: p.state != "cancel"
+                )
+                if active_links:
+                    names = ", ".join(active_links.mapped("name"))
+                    raise UserError(
+                        f"Payment {payment.name} is linked to active receipt(s) ({names}) "
+                        f"and cannot be edited. Return the receipt(s) to edit or delete them first."
+                    )
+        return super().write(vals)
 
     def _find_default_account(
         self, codes=None, keywords=None, account_types=None, fallback=None
@@ -709,6 +743,133 @@ class StockPicking(models.Model):
         string="Currency",
         default=lambda self: self.env.company.currency_id,
     )
+    is_source_transfer_locked = fields.Boolean(
+        string="Locked as Source Transfer",
+        compute="_compute_source_transfer_lock_status",
+    )
+
+    @api.depends("child_transfer_ids", "child_transfer_ids.state", "child_issue_ids", "child_issue_ids.state")
+    def _compute_source_transfer_lock_status(self):
+        for picking in self:
+            active_children = (picking.child_transfer_ids | picking.child_issue_ids).filtered(
+                lambda p: p.state != "cancel"
+            )
+            picking.is_source_transfer_locked = bool(active_children)
+
+    def write(self, vals):
+        locked_valuation_fields = {
+            "grand_total_value",
+            "subtotal_before_vat",
+            "receipt_vat_amount",
+            "receipt_vat_rate",
+            "total_picking_value",
+        }
+        source_transfer_protected_fields = {
+            "grand_total_value",
+            "subtotal_before_vat",
+            "receipt_vat_amount",
+            "receipt_vat_rate",
+            "total_picking_value",
+            "construction_project_id",
+            "move_ids",
+        }
+        if not self.env.context.get("allow_done_valuation_update"):
+            if locked_valuation_fields.intersection(vals.keys()):
+                for picking in self:
+                    if picking.state == "done":
+                        raise UserError(
+                            "Grand Total / VAT / Subtotal cannot be edited after validation. "
+                            "Use 'Return to Edit' first if changes are required."
+                        )
+        if not self.env.context.get("allow_linked_record_edit"):
+            if source_transfer_protected_fields.intersection(vals.keys()):
+                for picking in self:
+                    active_children = (
+                        picking.child_transfer_ids | picking.child_issue_ids
+                    ).filtered(lambda p: p.state != "cancel")
+                    if active_children:
+                        names = ", ".join(active_children.mapped("name"))
+                        raise UserError(
+                            f"Transfer / Receipt {picking.name} is linked to active transfer/issue "
+                            f"record(s) ({names}) and cannot be edited. Return them to edit or delete them first."
+                        )
+        return super().write(vals)
+
+    def unlink(self):
+        linked_payments = self.mapped("source_payment_id")
+        linked_transfers = self.mapped("source_transfer_picking_id") | self.mapped(
+            "source_receipt_id"
+        )
+        moves_to_cleanup = self.mapped("receipt_move_id")
+        for move in moves_to_cleanup:
+            if move.state == "posted":
+                try:
+                    move.button_draft()
+                    move.button_cancel()
+                except Exception:
+                    try:
+                        reversal = move._reverse_moves(
+                            default_values_list=[
+                                {
+                                    "date": fields.Date.context_today(self),
+                                    "ref": f"Reversal of deleted {move.ref or move.name}",
+                                }
+                            ]
+                        )
+                        reversal.action_post()
+                    except Exception:
+                        pass
+        res = super().unlink()
+        if linked_payments:
+            linked_payments._compute_withholding_and_balances()
+            linked_payments._compute_lock_status()
+        if linked_transfers:
+            linked_transfers._compute_issue_balance()
+            linked_transfers._compute_source_transfer_lock_status()
+        return res
+
+    def action_return_to_edit(self):
+        for picking in self:
+            if picking.state != "done":
+                continue
+            if picking.child_issue_ids.filtered(
+                lambda p: p.state == "done"
+            ) or picking.child_transfer_ids.filtered(lambda p: p.state == "done"):
+                raise UserError(
+                    "Cannot return this receipt to edit while child issues or project transfers are already Done."
+                )
+
+            if picking.receipt_move_id:
+                move = picking.receipt_move_id
+                if move.state == "posted":
+                    try:
+                        move.button_draft()
+                        move.button_cancel()
+                    except Exception:
+                        try:
+                            reversal = move._reverse_moves(
+                                default_values_list=[
+                                    {
+                                        "date": fields.Date.context_today(self),
+                                        "ref": f"Reversal of {move.ref or move.name}",
+                                    }
+                                ]
+                            )
+                            reversal.action_post()
+                        except Exception as err:
+                            raise UserError(
+                                f"Unable to reverse/cancel posted journal entry {move.name}: {err}"
+                            )
+                picking.receipt_move_id = False
+
+            picking.move_ids.write({"state": "draft"})
+            picking.with_context(allow_done_valuation_update=True).write({"state": "draft"})
+            if picking.source_payment_id:
+                picking.source_payment_id._compute_withholding_and_balances()
+                picking.source_payment_id._compute_lock_status()
+            if picking.source_transfer_picking_id:
+                picking.source_transfer_picking_id._compute_issue_balance()
+                picking.source_transfer_picking_id._compute_source_transfer_lock_status()
 
     @api.constrains(
         "grand_total_value",
@@ -1050,10 +1211,12 @@ class StockPicking(models.Model):
     def _action_done(self):
         self._check_grand_total_not_exceeding_payment()
         res = super()._action_done()
-        self._compute_receipt_totals()
+        self.with_context(allow_done_valuation_update=True)._compute_receipt_totals()
         self._compute_total_transferred_qty()
         self.mapped("source_payment_id")._compute_withholding_and_balances()
+        self.mapped("source_payment_id")._compute_lock_status()
         self.mapped("source_transfer_picking_id")._compute_issue_balance()
+        self.mapped("source_transfer_picking_id")._compute_source_transfer_lock_status()
         self._post_receipt_or_transfer_move()
         return res
 
