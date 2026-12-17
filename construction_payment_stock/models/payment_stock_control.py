@@ -198,6 +198,11 @@ class AccountPayment(models.Model):
         store=True,
         currency_field="currency_id",
     )
+    has_remaining_payment_balance = fields.Boolean(
+        string="Has Remaining Payment Balance",
+        compute="_compute_withholding_and_balances",
+        store=True,
+    )
 
     def _find_default_account(
         self, codes=None, keywords=None, account_types=None, fallback=None
@@ -389,6 +394,7 @@ class AccountPayment(models.Model):
             payment.total_issued_value = total_out
             payment.remaining_store_value = remaining_store
             payment.unspent_check_balance = unspent_advance
+            payment.has_remaining_payment_balance = unspent_advance > 0.01
             payment.employee_advance_balance = (
                 unspent_advance
                 if (
@@ -554,7 +560,7 @@ class StockPicking(models.Model):
     source_payment_id = fields.Many2one(
         "account.payment",
         string="Source Payment",
-        domain="[('is_construction_material', '=', True)]",
+        domain="[('is_construction_material', '=', True), ('has_remaining_payment_balance', '=', True)]",
     )
     source_transfer_picking_id = fields.Many2one(
         "stock.picking",
