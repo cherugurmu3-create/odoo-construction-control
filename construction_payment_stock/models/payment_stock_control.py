@@ -399,10 +399,6 @@ class AccountPayment(models.Model):
             )
 
     def _post_withholding_journal_entry(self):
-        """
-        Posts a balanced companion Withholding Tax journal entry when withholding_amount > 0,
-        without mutating Odoo 19's readonly payment move lines.
-        """
         AccountMove = self.env["account.move"]
         for payment in self:
             if not payment.is_construction_material or payment.wht_move_id:
@@ -779,8 +775,10 @@ class StockPicking(models.Model):
                     picking.partner_id = payment.partner_id
                 if payment.construction_project_id:
                     picking.construction_project_id = payment.construction_project_id
-                if not picking.subtotal_before_vat and payment.unspent_check_balance:
-                    picking.subtotal_before_vat = payment.unspent_check_balance
+                if not picking.move_ids and not picking.subtotal_before_vat:
+                    # Only prefill subtotal if no lines exist yet; once lines are added,
+                    # line subtotals (QTY * Unit Price Before VAT) drive the totals.
+                    picking.subtotal_before_vat = 0.0
             picking._compute_receipt_totals()
 
     @api.onchange("source_transfer_picking_id")
@@ -795,8 +793,6 @@ class StockPicking(models.Model):
                     picking.construction_project_id = picking._default_user_project()
                 if src.partner_id and not picking.partner_id:
                     picking.partner_id = src.partner_id
-                if src.subtotal_before_vat and not picking.subtotal_before_vat:
-                    picking.subtotal_before_vat = src.subtotal_before_vat
             picking._compute_receipt_totals()
 
     @api.onchange("receipt_vat_rate", "subtotal_before_vat", "move_ids")
@@ -855,12 +851,18 @@ class StockPicking(models.Model):
     )
     def _compute_receipt_totals(self):
         for picking in self:
-            moves_subtotal = round(sum(picking.move_ids.mapped("line_total_value")), 2)
-            subtotal = (
-                moves_subtotal
-                if moves_subtotal
-                else round(picking.subtotal_before_vat or 0.0, 2)
+            has_priced_lines = any(
+                (m._effective_qty() or 0.0) > 0 and (m.unit_purchase_price or 0.0) > 0
+                for m in picking.move_ids
             )
+            if picking.move_ids and (
+                has_priced_lines
+                or any((m._effective_qty() or 0.0) > 0 for m in picking.move_ids)
+            ):
+                subtotal = round(sum(picking.move_ids.mapped("line_total_value")), 2)
+            else:
+                subtotal = round(picking.subtotal_before_vat or 0.0, 2)
+
             vat_pct = float(picking.receipt_vat_rate or 0) / 100.0
             vat_amt = round(subtotal * vat_pct, 2)
             grand_tot = round(subtotal + vat_amt, 2)
@@ -1078,7 +1080,7 @@ class StockMove(models.Model):
 
     def _effective_qty(self):
         self.ensure_one()
-        if self.quantity:
+        if self.quantity and self.quantity > 0:
             return self.quantity
         return self.product_uom_qty or 0.0
 
