@@ -19,6 +19,18 @@
               action="action_construction_check_ledger"
               sequence="10"/>
 
+    <!-- Extend Partner Form for Business License -->
+    <record id="view_res_partner_form_construction_wht" model="ir.ui.view">
+        <field name="name">res.partner.form.construction.wht</field>
+        <field name="model">res.partner</field>
+        <field name="inherit_id" ref="base.view_partner_form"/>
+        <field name="arch" type="xml">
+            <xpath expr="//sheet//group" position="inside">
+                <field name="has_business_license"/>
+            </xpath>
+        </field>
+    </record>
+
     <!-- Extend Account Payment Form -->
     <record id="view_account_payment_form_construction_control" model="ir.ui.view">
         <field name="name">account.payment.form.construction.control</field>
@@ -43,6 +55,7 @@
                         <field name="check_number" invisible="not is_construction_material"/>
                         <field name="construction_project_id" invisible="not is_construction_material"/>
                         <field name="partner_tin" invisible="not is_construction_material"/>
+                        <field name="has_business_license" invisible="not is_construction_material"/>
                     </group>
                     <group string="Employee Purchase &amp; Supplier Invoice"
                            invisible="not is_construction_material or not is_received_by_employee">
@@ -56,12 +69,13 @@
                 <notebook invisible="not is_construction_material">
                     <page string="Store Receipt &amp; Balance Control" name="store_receipt_balance_control">
                         <group>
-                            <group string="Check Disbursement (No Tax Deducted at Payment)">
-                                <field name="amount" string="Check Amount"/>
+                            <group string="Check Disbursement &amp; Withholding Rule">
+                                <field name="amount" string="Gross Check Amount"/>
+                                <field name="wht_rate"/>
+                                <field name="withholding_amount" readonly="1"/>
+                                <field name="deduct_wht_from_payment"/>
                                 <field name="disbursed_check_amount" readonly="1"/>
                                 <field name="net_material_advance" readonly="1"/>
-                                <field name="vat_rate"/>
-                                <field name="wht_rate"/>
                             </group>
                             <group string="Store Stock &amp; Advance Balance">
                                 <field name="employee_advance_balance"
@@ -112,13 +126,16 @@
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
-            <!-- Add QTY, Unit Price, Line Subtotal, Remark & optional Expire Date to move lines -->
+            <!-- Add QTY, Unit Price, Line Subtotal, Remark, optional Expire Date & selectable UoM -->
             <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom_qty']" position="after">
                 <field name="quantity" string="QTY"/>
                 <field name="unit_purchase_price"/>
                 <field name="line_total_value" readonly="1" sum="Subtotal"/>
                 <field name="line_remark" string="Remark"/>
                 <field name="expiry_date" string="Expire Date (Optional)"/>
+            </xpath>
+            <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom']" position="attributes">
+                <attribute name="readonly">0</attribute>
             </xpath>
 
             <xpath expr="//sheet" position="inside">
