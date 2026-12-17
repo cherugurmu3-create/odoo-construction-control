@@ -56,13 +56,12 @@
                 <notebook invisible="not is_construction_material">
                     <page string="Store Receipt &amp; Balance Control" name="store_receipt_balance_control">
                         <group>
-                            <group string="Check &amp; Tax Breakdown">
-                                <field name="amount" string="Gross Check Amount"/>
+                            <group string="Check Disbursement (No Tax Deducted at Payment)">
+                                <field name="amount" string="Check Amount"/>
+                                <field name="disbursed_check_amount" readonly="1"/>
+                                <field name="net_material_advance" readonly="1"/>
                                 <field name="vat_rate"/>
                                 <field name="wht_rate"/>
-                                <field name="vat_amount" readonly="1"/>
-                                <field name="withholding_amount" readonly="1"/>
-                                <field name="net_material_advance" readonly="1"/>
                             </group>
                             <group string="Store Stock &amp; Advance Balance">
                                 <field name="employee_advance_balance"
@@ -80,17 +79,7 @@
                             <field name="stock_debit_account_id"/>
                             <field name="employee_advance_account_id"/>
                         </group>
-                        <separator string="Tax &amp; Advance Split Lines (Debit / Credit)"/>
-                        <field name="tax_move_line_ids" readonly="1">
-                            <list>
-                                <field name="move_id"/>
-                                <field name="account_id"/>
-                                <field name="name"/>
-                                <field name="debit" sum="Total Debit"/>
-                                <field name="credit" sum="Total Credit"/>
-                            </list>
-                        </field>
-                        <separator string="Base Payment Journal Lines (Debit / Credit)"/>
+                        <separator string="Payment Journal Lines (Debit / Credit)"/>
                         <field name="payment_move_line_ids" readonly="1">
                             <list>
                                 <field name="move_id"/>
@@ -105,8 +94,8 @@
                             <list>
                                 <field name="name"/>
                                 <field name="scheduled_date"/>
-                                <field name="total_picking_value"/>
-                                <field name="issued_value"/>
+                                <field name="grand_total_value"/>
+                                <field name="transferred_out_value"/>
                                 <field name="remaining_balance_value"/>
                                 <field name="state"/>
                             </list>
@@ -123,56 +112,60 @@
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
-            <!-- Add QTY, Unit Price, Line Total, Remark & optional Expire Date to receipt move lines -->
+            <!-- Add QTY, Unit Price, Line Subtotal, Remark & optional Expire Date to move lines -->
             <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom_qty']" position="after">
                 <field name="quantity" string="QTY"/>
                 <field name="unit_purchase_price"/>
-                <field name="line_total_value" readonly="1" sum="Total Value"/>
+                <field name="line_total_value" readonly="1" sum="Subtotal"/>
                 <field name="line_remark" string="Remark"/>
                 <field name="expiry_date" string="Expire Date (Optional)"/>
             </xpath>
 
             <xpath expr="//sheet" position="inside">
                 <group string="Construction Source, Store Details &amp; Valuation">
-                    <group string="Receipt Origin &amp; Project / Store">
+                    <group string="Receipt / Transfer Origin &amp; Projects">
                         <field name="receipt_source_type"/>
                         <field name="source_payment_id"
                                invisible="receipt_source_type != 'payment'"
                                required="receipt_source_type == 'payment'"/>
-                        <field name="partner_id" string="Supplier / Contact"/>
-                        <field name="source_project_id"
-                               string="Transferred From Project (Sender)"
-                               readonly="1"
-                               invisible="receipt_source_type != 'project_transfer'"/>
                         <field name="source_transfer_picking_id"
                                invisible="receipt_source_type != 'project_transfer'"/>
+                        <field name="source_project_id"
+                               string="Sender Project (Credited)"
+                               readonly="1"
+                               invisible="receipt_source_type != 'project_transfer'"/>
                         <field name="construction_project_id"
-                               string="Receiving Project / Store"
+                               string="Receiver Project / Store (Debited)"
                                readonly="receipt_source_type == 'payment' and source_payment_id and construction_project_id"/>
+                        <field name="partner_id" string="Supplier / Contact"/>
                         <field name="source_receipt_id"/>
                     </group>
-                    <group string="Payment Details, Delivery &amp; Material Value">
+                    <group string="Receipt Classification (Subtotal, VAT &amp; Grand Total)">
                         <field name="payment_check_number"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
                         <field name="payment_partner_tin"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
-                        <field name="payment_net_advance"
+                        <field name="payment_disbursed_amount"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
                         <field name="payment_unspent_balance"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
+                        <field name="receipt_vat_rate"/>
+                        <field name="subtotal_before_vat"/>
+                        <field name="receipt_vat_amount"/>
+                        <field name="grand_total_value"/>
+                        <field name="total_transferred_qty" readonly="1"/>
+                        <field name="transferred_out_value" readonly="1"/>
+                        <field name="remaining_balance_value" readonly="1"/>
                         <field name="delivery_note_ref"/>
                         <field name="delivery_date"/>
                         <field name="store_location_id"/>
                         <field name="inspection_passed"/>
-                        <field name="total_picking_value" string="Material / Receipt Amount"/>
-                        <field name="issued_value" readonly="1"/>
-                        <field name="remaining_balance_value" readonly="1"/>
                     </group>
                 </group>
                 <group string="Receipt Remark">
-                    <field name="receipt_remark" nolabel="1" placeholder="Enter store or delivery remarks..."/>
+                    <field name="receipt_remark" nolabel="1" placeholder="Enter store, transfer, or delivery remarks..."/>
                 </group>
-                <separator string="Receipt Journal Entry Lines (Debit / Credit)"/>
+                <separator string="Receipt / Transfer Journal Entry Lines (Debit / Credit)"/>
                 <field name="receipt_move_line_ids" readonly="1">
                     <list>
                         <field name="move_id"/>
