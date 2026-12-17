@@ -136,38 +136,47 @@
         <field name="model">stock.picking</field>
         <field name="inherit_id" ref="stock.view_picking_form"/>
         <field name="arch" type="xml">
-            <!-- Make product_uom explicitly interactive/editable and keep QTY, Unit Price, Subtotal, Remark & Expire Date -->
+            <xpath expr="//header" position="inside">
+                <button name="action_return_to_edit"
+                        string="Return to Edit"
+                        type="object"
+                        class="btn-secondary"
+                        invisible="state != 'done'"/>
+            </xpath>
+
             <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom']" position="attributes">
-                <attribute name="readonly">0</attribute>
+                <attribute name="readonly">parent.state == 'done'</attribute>
                 <attribute name="widget">many2one</attribute>
                 <attribute name="options">{'no_create': True}</attribute>
             </xpath>
             <xpath expr="//field[@name='move_ids']/list//field[@name='product_uom_qty']" position="after">
-                <field name="quantity" string="QTY"/>
-                <field name="unit_purchase_price"/>
+                <field name="quantity" string="QTY" readonly="parent.state == 'done'"/>
+                <field name="unit_purchase_price" readonly="parent.state == 'done'"/>
                 <field name="line_total_value" readonly="1" sum="Subtotal"/>
-                <field name="line_remark" string="Remark"/>
-                <field name="expiry_date" string="Expire Date (Optional)"/>
+                <field name="line_remark" string="Remark" readonly="parent.state == 'done'"/>
+                <field name="expiry_date" string="Expire Date (Optional)" readonly="parent.state == 'done'"/>
             </xpath>
 
             <xpath expr="//sheet" position="inside">
                 <group string="Construction Source, Store Details &amp; Valuation">
                     <group string="Receipt / Transfer Origin &amp; Projects">
-                        <field name="receipt_source_type"/>
+                        <field name="receipt_source_type" readonly="state == 'done'"/>
                         <field name="source_payment_id"
                                invisible="receipt_source_type != 'payment'"
-                               required="receipt_source_type == 'payment'"/>
+                               required="receipt_source_type == 'payment'"
+                               readonly="state == 'done'"/>
                         <field name="source_transfer_picking_id"
-                               invisible="receipt_source_type != 'project_transfer'"/>
+                               invisible="receipt_source_type != 'project_transfer'"
+                               readonly="state == 'done'"/>
                         <field name="source_project_id"
                                string="Sender Project (Credited)"
                                readonly="1"
                                invisible="receipt_source_type != 'project_transfer'"/>
                         <field name="construction_project_id"
                                string="Receiver Project / Store (Debited)"
-                               readonly="receipt_source_type == 'payment' and source_payment_id and construction_project_id"/>
-                        <field name="partner_id" string="Supplier / Contact"/>
-                        <field name="source_receipt_id"/>
+                               readonly="state == 'done' or (receipt_source_type == 'payment' and source_payment_id and construction_project_id)"/>
+                        <field name="partner_id" string="Supplier / Contact" readonly="state == 'done'"/>
+                        <field name="source_receipt_id" readonly="state == 'done'"/>
                     </group>
                     <group string="Receipt Classification (Subtotal, VAT &amp; Grand Total)">
                         <field name="payment_check_number"
@@ -178,21 +187,21 @@
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
                         <field name="payment_unspent_balance"
                                invisible="receipt_source_type != 'payment' or not source_payment_id"/>
-                        <field name="receipt_vat_rate"/>
-                        <field name="subtotal_before_vat"/>
-                        <field name="receipt_vat_amount"/>
-                        <field name="grand_total_value"/>
+                        <field name="receipt_vat_rate" readonly="state == 'done'"/>
+                        <field name="subtotal_before_vat" readonly="state == 'done'"/>
+                        <field name="receipt_vat_amount" readonly="state == 'done'"/>
+                        <field name="grand_total_value" readonly="state == 'done'"/>
                         <field name="total_transferred_qty" readonly="1"/>
                         <field name="transferred_out_value" readonly="1"/>
                         <field name="remaining_balance_value" readonly="1"/>
-                        <field name="delivery_note_ref"/>
-                        <field name="delivery_date"/>
-                        <field name="store_location_id"/>
-                        <field name="inspection_passed"/>
+                        <field name="delivery_note_ref" readonly="state == 'done'"/>
+                        <field name="delivery_date" readonly="state == 'done'"/>
+                        <field name="store_location_id" readonly="state == 'done'"/>
+                        <field name="inspection_passed" readonly="state == 'done'"/>
                     </group>
                 </group>
                 <group string="Receipt Remark">
-                    <field name="receipt_remark" nolabel="1" placeholder="Enter store, transfer, or delivery remarks..."/>
+                    <field name="receipt_remark" nolabel="1" readonly="state == 'done'" placeholder="Enter store, transfer, or delivery remarks..."/>
                 </group>
                 <separator string="Receipt / Transfer Journal Entry Lines (Debit / Credit)"/>
                 <field name="receipt_move_line_ids" readonly="1">
