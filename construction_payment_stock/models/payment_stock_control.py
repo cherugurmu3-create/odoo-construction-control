@@ -6,6 +6,11 @@ from odoo.exceptions import UserError, ValidationError
 class ResPartner(models.Model):
     _inherit = "res.partner"
 
+    has_business_license = fields.Boolean(
+        string="Has Valid Business License",
+        default=True,
+    )
+
     @api.onchange("vat", "country_id")
     def _onchange_ethiopian_tin_format(self):
         for partner in self:
@@ -42,6 +47,12 @@ class AccountPayment(models.Model):
     )
     partner_tin = fields.Char(
         string="Supplier TIN",
+        compute="_compute_partner_tin",
+        store=True,
+        readonly=False,
+    )
+    has_business_license = fields.Boolean(
+        string="Valid Business License",
         compute="_compute_partner_tin",
         store=True,
         readonly=False,
@@ -98,7 +109,6 @@ class AccountPayment(models.Model):
         readonly=True,
     )
 
-    # Kept for optional reference/reporting; NO tax is deducted from payment amount given to supplier/employee
     vat_rate = fields.Selection(
         [
             ("0", "No VAT (0%)"),
@@ -110,31 +120,40 @@ class AccountPayment(models.Model):
     wht_rate = fields.Selection(
         [
             ("0", "No Withholding (0%)"),
-            ("3_goods", "Goods / Materials (> 20,000)"),
-            ("2_goods", "Goods / Materials 2% (> 20,000)"),
-            ("3_services", "Services (>= 10,000)"),
-            ("30_notins", "No TIN / Non-Registered (30%)"),
+            ("3_goods", "Supply of Goods - 3% (>= ETB 20,000)"),
+            ("3_services", "Supply of Services - 3% (>= ETB 10,000)"),
+            ("30_missing_tin", "Missing TIN / License - 30%"),
         ],
-        string="Withholding Type (Info Only)",
-        default="0",
+        string="Withholding Tax Rule",
+        default="3_goods",
+    )
+    withholding_amount = fields.Monetary(
+        string="Withholding Tax Amount",
+        compute="_compute_withholding_and_balances",
+        store=True,
+        currency_field="currency_id",
+    )
+    deduct_wht_from_payment = fields.Boolean(
+        string="Deduct WHT From Check Given",
+        default=False,
     )
 
-    # Full check amount given to supplier/employee with zero tax deduction at payment time
+    # Full check amount given to supplier/employee unless deduct_wht_from_payment is enabled
     disbursed_check_amount = fields.Monetary(
         string="Amount Given to Supplier / Employee",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
     net_material_advance = fields.Monetary(
         string="Material / Check Budget",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
     employee_advance_balance = fields.Monetary(
         string="Employee Balance (0 When Received)",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
@@ -147,25 +166,25 @@ class AccountPayment(models.Model):
 
     total_received_value = fields.Monetary(
         string="Total Received Value",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
     total_issued_value = fields.Monetary(
         string="Total Issued / Transferred Value",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
     remaining_store_value = fields.Monetary(
         string="Remaining Store Value",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
     unspent_check_balance = fields.Monetary(
         string="Unspent Check Balance",
-        compute="_compute_store_balances",
+        compute="_compute_withholding_and_balances",
         store=True,
         currency_field="currency_id",
     )
@@ -264,27 +283,55 @@ class AccountPayment(models.Model):
                     "Employee is mandatory when 'Received by Employee' is selected."
                 )
 
-    @api.depends("partner_id", "partner_id.vat")
+    @api.depends("partner_id", "partner_id.vat", "partner_id.has_business_license")
     def _compute_partner_tin(self):
         for payment in self:
-            if payment.partner_id and payment.partner_id.vat:
-                payment.partner_tin = payment.partner_id.vat.strip()
+            if payment.partner_id:
+                payment.partner_tin = (
+                    payment.partner_id.vat.strip() if payment.partner_id.vat else False
+                )
+                payment.has_business_license = bool(
+                    payment.partner_id.has_business_license
+                )
             else:
                 payment.partner_tin = False
+                payment.has_business_license = True
 
     @api.constrains("partner_tin", "is_construction_material")
     def _check_ethiopian_tin(self):
         for payment in self:
             if payment.is_construction_material and payment.partner_tin:
                 tin_val = payment.partner_tin.strip()
-                if not re.fullmatch(r"(?:ET)?\d{10}(?:-\d+)?", tin_val, re.IGNORECASE):
+                if tin_val and tin_val != "0000" and not re.fullmatch(
+                    r"(?:ET)?\d{10}(?:-\d+)?", tin_val, re.IGNORECASE
+                ):
                     raise ValidationError(
                         "Invalid Ethiopian TIN: must be 10 digits (e.g. 0012814908), "
                         "optional ET prefix, or branch suffix like -14."
                     )
 
+    def _compute_wht_amount(self, gross, rule, tin, has_license):
+        gross = gross or 0.0
+        if not gross or not rule or rule == "0":
+            return 0.0
+        clean_tin = (tin or "").strip()
+        missing_tin_or_license = (
+            not clean_tin or clean_tin == "0000" or not has_license
+        )
+        if rule == "30_missing_tin":
+            return round(gross * 0.30, 2)
+        if rule == "3_goods" and gross >= 20000.0:
+            return round((gross * 0.30 if missing_tin_or_license else gross * 0.03), 2)
+        if rule == "3_services" and gross >= 10000.0:
+            return round((gross * 0.30 if missing_tin_or_license else gross * 0.03), 2)
+        return 0.0
+
     @api.depends(
         "amount",
+        "wht_rate",
+        "deduct_wht_from_payment",
+        "partner_tin",
+        "has_business_license",
         "is_construction_material",
         "is_received_by_employee",
         "receipt_ids.state",
@@ -294,10 +341,25 @@ class AccountPayment(models.Model):
         "receipt_ids.transferred_out_value",
         "receipt_ids.remaining_balance_value",
     )
-    def _compute_store_balances(self):
+    def _compute_withholding_and_balances(self):
         for payment in self:
-            # Full check amount given to supplier/employee with NO tax deduction at payment time
             gross = round(payment.amount or 0.0, 2)
+            wht = (
+                payment._compute_wht_amount(
+                    gross,
+                    payment.wht_rate,
+                    payment.partner_tin,
+                    payment.has_business_license,
+                )
+                if payment.is_construction_material
+                else 0.0
+            )
+            given_amount = (
+                max(round(gross - wht, 2), 0.0)
+                if (payment.is_construction_material and payment.deduct_wht_from_payment)
+                else gross
+            )
+
             done_receipts = payment.receipt_ids.filtered(
                 lambda p: p.state == "done" and p.picking_type_code == "incoming"
             )
@@ -308,10 +370,11 @@ class AccountPayment(models.Model):
             )
             total_out = round(issued_val + transferred_out_val, 2)
             remaining_store = max(round(received_val - total_out, 2), 0.0)
-            unspent_advance = max(round(gross - received_val, 2), 0.0)
+            unspent_advance = max(round(given_amount - received_val, 2), 0.0)
 
-            payment.disbursed_check_amount = gross
-            payment.net_material_advance = gross
+            payment.withholding_amount = wht
+            payment.disbursed_check_amount = given_amount
+            payment.net_material_advance = given_amount
             payment.total_received_value = received_val
             payment.total_issued_value = total_out
             payment.remaining_store_value = remaining_store
@@ -429,7 +492,6 @@ class StockPicking(models.Model):
         string="Source Payment",
         domain="[('is_construction_material', '=', True)]",
     )
-    # Source receipt or transfer picking from which items are transferred
     source_transfer_picking_id = fields.Many2one(
         "stock.picking",
         string="Transferred From Receipt / Picking",
@@ -463,7 +525,6 @@ class StockPicking(models.Model):
         recursive=True,
     )
 
-    # Practical construction store receipt fields
     delivery_note_ref = fields.Char(string="Waybill / Delivery Note No.")
     delivery_date = fields.Date(
         string="Delivery Date",
@@ -480,7 +541,6 @@ class StockPicking(models.Model):
     )
     receipt_remark = fields.Text(string="Receipt Remark")
 
-    # Payment info pulled automatically when linked from payment
     payment_check_number = fields.Char(
         related="source_payment_id.check_number",
         string="Check Number",
@@ -504,7 +564,6 @@ class StockPicking(models.Model):
         readonly=True,
     )
 
-    # VAT & Totals classified at receipt time
     receipt_vat_rate = fields.Selection(
         [
             ("0", "No VAT (0%)"),
@@ -580,6 +639,41 @@ class StockPicking(models.Model):
         string="Currency",
         default=lambda self: self.env.company.currency_id,
     )
+
+    @api.constrains(
+        "grand_total_value",
+        "source_payment_id",
+        "receipt_source_type",
+        "state",
+    )
+    def _check_grand_total_not_exceeding_payment(self):
+        for picking in self:
+            if (
+                picking.state != "cancel"
+                and picking.receipt_source_type == "payment"
+                and picking.source_payment_id
+            ):
+                payment = picking.source_payment_id
+                payment._compute_withholding_and_balances()
+                grand_total = round(picking.grand_total_value or 0.0, 2)
+                payment_cap = round(
+                    payment.disbursed_check_amount or payment.amount or 0.0, 2
+                )
+                other_done_receipts = payment.receipt_ids.filtered(
+                    lambda p: p.id != picking.id
+                    and p.state == "done"
+                    and p.picking_type_code == "incoming"
+                )
+                already_received = round(
+                    sum(other_done_receipts.mapped("grand_total_value")), 2
+                )
+                max_allowed = max(round(payment_cap - already_received, 2), 0.0)
+                if grand_total > max_allowed + 0.01:
+                    raise ValidationError(
+                        f"Receipt Grand Total ({grand_total:,.2f}) cannot exceed the "
+                        f"total payment amount / available balance ({max_allowed:,.2f} "
+                        f"out of {payment_cap:,.2f} on {payment.name})."
+                    )
 
     @api.onchange("receipt_source_type")
     def _onchange_receipt_source_type(self):
@@ -685,7 +779,11 @@ class StockPicking(models.Model):
     def _compute_receipt_totals(self):
         for picking in self:
             moves_subtotal = round(sum(picking.move_ids.mapped("line_total_value")), 2)
-            subtotal = moves_subtotal if moves_subtotal else round(picking.subtotal_before_vat or 0.0, 2)
+            subtotal = (
+                moves_subtotal
+                if moves_subtotal
+                else round(picking.subtotal_before_vat or 0.0, 2)
+            )
             vat_pct = float(picking.receipt_vat_rate or 0) / 100.0
             vat_amt = round(subtotal * vat_pct, 2)
             grand_tot = round(subtotal + vat_amt, 2)
@@ -760,7 +858,8 @@ class StockPicking(models.Model):
                     move = self.env["account.move"].create(
                         {
                             "journal_id": journal.id,
-                            "date": picking.delivery_date or fields.Date.context_today(self),
+                            "date": picking.delivery_date
+                            or fields.Date.context_today(self),
                             "ref": f"{picking.name} - {proj_label}",
                             "line_ids": [
                                 (
@@ -807,9 +906,10 @@ class StockPicking(models.Model):
                 )
                 receiver_proj = picking.construction_project_id
                 sender_label = sender_proj.name if sender_proj else "Sender Project"
-                receiver_label = receiver_proj.name if receiver_proj else "Receiver Project"
+                receiver_label = (
+                    receiver_proj.name if receiver_proj else "Receiver Project"
+                )
 
-                # Receiver project is DEBITED; Sender project is CREDITED by transferred item amount & QTY
                 receiver_acc = (
                     src_payment.stock_debit_account_id
                     if src_payment and src_payment.stock_debit_account_id
@@ -835,7 +935,8 @@ class StockPicking(models.Model):
                     move = self.env["account.move"].create(
                         {
                             "journal_id": journal.id,
-                            "date": picking.delivery_date or fields.Date.context_today(self),
+                            "date": picking.delivery_date
+                            or fields.Date.context_today(self),
                             "ref": f"Transfer {picking.name}: {sender_label} -> {receiver_label}",
                             "line_ids": [
                                 (
@@ -867,10 +968,11 @@ class StockPicking(models.Model):
                     picking.receipt_move_id = move.id
 
     def _action_done(self):
+        self._check_grand_total_not_exceeding_payment()
         res = super()._action_done()
         self._compute_receipt_totals()
         self._compute_total_transferred_qty()
-        self.mapped("source_payment_id")._compute_store_balances()
+        self.mapped("source_payment_id")._compute_withholding_and_balances()
         self.mapped("source_transfer_picking_id")._compute_issue_balance()
         self._post_receipt_or_transfer_move()
         return res
